@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>شات — تطبيق مراسلات فوري</title>
+  <meta name="description" content="تطبيق مراسلات عربي فوري يدعم الدردشات الفردية والمجموعات، الصور، الرسائل الصوتية، الحالات، وميزة العرض لمرة واحدة." />
+  <meta name="theme-color" content="#008069" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+  <!-- Unconfigured Firebase Notice -->
+  <div id="setupBanner" class="setup-banner hidden">
+    إعدادات Firebase لسه مش متضافة. افتح ملف <code>firebase-config.js</code> والصق بيانات مشروعك من Firebase Console عشان يشتغل التسجيل والمراسلة الفورية.
+  </div>
+
+  <!-- AUTH SCREEN -->
+  <section id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <img src="./icons/icon-192.png" alt="أيقونة شات" class="auth-logo" />
+      <h1 class="auth-title">شات</h1>
+      <p class="auth-sub">مراسلات فورية، مجموعات، صور، ريكوردات، وعرض لمرة واحدة</p>
+
+      <div class="auth-tabs">
+        <button id="authTabLogin" class="auth-tab active" type="button">تسجيل الدخول</button>
+        <button id="authTabRegister" class="auth-tab" type="button">حساب جديد</button>
+      </div>
+
+      <div id="authError" class="auth-error hidden"></div>
+
+      <form id="authForm">
+        <label id="registerNameField" class="field hidden">
+          الاسم الكامل
+          <input id="authName" type="text" placeholder="مثال: محمود بسيوني" autocomplete="name" />
+        </label>
+        <label class="field">
+          البريد الإلكتروني
+          <input id="authEmail" type="email" placeholder="name@example.com" required autocomplete="email" dir="ltr" />
+        </label>
+        <label class="field">
+          كلمة المرور
+          <input id="authPassword" type="password" placeholder="6 أحرف على الأقل" required minlength="6" autocomplete="current-password" dir="ltr" />
+        </label>
+        <button id="authSubmitBtn" class="btn-primary" type="submit">دخول</button>
+      </form>
+
+      <div class="divider">أو</div>
+      <button id="googleSignInBtn" class="btn-outline" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24">
+          <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6.1s2.7-6.1 6-6.1c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3 14.7 2 12 2 6.5 2 2 6.5 2 12s4.5 10 10 10c5.8 0 9.6-4.1 9.6-9.8 0-.7-.1-1.2-.2-1.8H12z"/>
+        </svg>
+        المتابعة باستخدام Google
+      </button>
+    </div>
+  </section>
+
+  <!-- MAIN APP -->
+  <div id="appShell" class="app-shell hidden">
+
+    <!-- Desktop Navigation Rail -->
+    <nav class="nav-rail" aria-label="التنقل الرئيسي">
+      <div class="rail-group">
+        <button class="icon-btn active" data-tab="chats" title="الدردشات">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 10h8M8 14h5m-9 6l1.5-4.5A8.5 8.5 0 1112 20.5c-1.5 0-2.9-.37-4.15-1.02L4 20z"/></svg>
+          <span id="railUnreadBadge" class="badge rail-badge hidden"></span>
+        </button>
+        <button class="icon-btn" data-tab="status" title="الحالات">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 018.485 6M21 12a9 9 0 01-6 8.485M12 21a9 9 0 01-8.485-6M3 12a9 9 0 016-8.485"/><circle cx="12" cy="12" r="3"/></svg>
+          <span id="railStatusDot" class="rail-dot hidden"></span>
+        </button>
+        <button class="icon-btn" data-tab="calls" title="المكالمات">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 5a2 2 0 012-2h2.28a1 1 0 01.948.684l1.1 3.3a1 1 0 01-.29 1.06l-1.5 1.3a11.04 11.04 0 005.12 5.12l1.3-1.5a1 1 0 011.06-.29l3.3 1.1a1 1 0 01.684.948V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
+        </button>
+      </div>
+      <div class="rail-group">
+        <button id="themeToggleRail" class="icon-btn" title="تبديل المظهر">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+        </button>
+        <button class="icon-btn" data-tab="settings" title="الإعدادات">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+        </button>
+        <button class="avatar avatar-sm" data-tab="settings" id="railProfileAvatar" title="ملفي"></button>
+      </div>
+    </nav>
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <div class="brand-row">
+          <img src="./icons/icon-192.png" alt="شات" />
+          <div style="min-width:0">
+            <h1 id="sidebarTitle">شات</h1>
+            <div class="brand-sub" id="sidebarUserEmail">متصل</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="newChatBtn" class="icon-btn" title="محادثة جديدة بالبريد الإلكتروني">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button id="newGroupBtn" class="icon-btn" title="مجموعة جديدة">
+            <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20v-2a4 4 0 00-4-4H7a4 4 0 00-4 4v2m14-10a4 4 0 11-8 0 4 4 0 018 0zm4 10v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Tab: Chats -->
+      <div id="tabChats" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+        <div class="search-wrap">
+          <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/></svg>
+          <input id="searchChatsInput" class="search-input" type="text" placeholder="ابحث عن محادثة..." />
+        </div>
+        <div class="filter-row">
+          <button class="chip active" data-filter="all">الكل</button>
+          <button class="chip" data-filter="unread">غير مقروءة</button>
+          <button class="chip" data-filter="groups">المجموعات</button>
+        </div>
+        <div id="chatList" class="tab-body scroll"></div>
+      </div>
+
+      <!-- Tab: Status -->
+      <div id="tabStatus" class="tab-body scroll hidden">
+        <button id="addStatusBtn" class="status-create">
+          <div style="position:relative;">
+            <div id="myStatusAvatar" class="avatar avatar-md"></div>
+            <span class="plus-dot">+</span>
+          </div>
+          <div>
+            <div style="font-size:14px;font-weight:700;">حالتي</div>
+            <div style="font-size:12px;color:var(--muted);">اضغط لنشر حالة نصية (24 ساعة)</div>
+          </div>
+        </button>
+        <div class="section-label">تحديثات الأصدقاء وحالاتي</div>
+        <div id="statusesList"></div>
+      </div>
+
+      <!-- Tab: Calls -->
+      <div id="tabCalls" class="tab-body scroll hidden">
+        <div class="section-label">سجل المكالمات</div>
+        <div id="callsList"></div>
+      </div>
+
+      <!-- Tab: Settings -->
+      <div id="tabSettings" class="tab-body scroll hidden">
+        <div class="settings-box">
+          <div class="profile-head">
+            <div id="settingsAvatar" class="avatar avatar-lg"></div>
+            <div id="settingsEmail" class="uid-pill"></div>
+          </div>
+          <label class="field">
+            الاسم الظاهر للآخرين
+            <input id="profileNameInput" type="text" />
+          </label>
+          <label class="field">
+            الحالة / النبذة
+            <input id="profileBioInput" type="text" />
+          </label>
+          <button id="saveProfileBtn" class="btn-primary">حفظ البيانات</button>
+
+          <label class="setting-row">
+            <div>
+              <div style="font-weight:700;">صوت الإرسال والاستقبال</div>
+              <div class="setting-sub">تنبيه صوتي خفيف للرسائل</div>
+            </div>
+            <input id="toggleSound" type="checkbox" checked />
+          </label>
+
+          <button id="themeToggleSettings" class="setting-row" style="width:100%;text-align:right;">
+            <div>
+              <div style="font-weight:700;">المظهر (داكن / فاتح)</div>
+              <div class="setting-sub">تغيير ألوان التطبيق فوراً</div>
+            </div>
+            <span id="themeLabel" style="color:var(--primary);font-weight:700;font-size:12px;">داكن</span>
+          </button>
+
+          <button id="signOutBtn" class="btn-danger">تسجيل الخروج</button>
+        </div>
+      </div>
+
+      <!-- Mobile Bottom Nav -->
+      <nav class="mob-nav" aria-label="التنقل للموبايل">
+        <button class="active" data-tab="chats">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 10h8M8 14h5m-9 6l1.5-4.5A8.5 8.5 0 1112 20.5c-1.5 0-2.9-.37-4.15-1.02L4 20z"/></svg>
+          <span>الدردشات</span>
+        </button>
+        <button data-tab="status">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 018.485 6M21 12a9 9 0 01-6 8.485M12 21a9 9 0 01-8.485-6M3 12a9 9 0 016-8.485"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>الحالات</span>
+        </button>
+        <button data-tab="calls">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 5a2 2 0 012-2h2.28a1 1 0 01.948.684l1.1 3.3a1 1 0 01-.29 1.06l-1.5 1.3a11.04 11.04 0 005.12 5.12l1.3-1.5a1 1 0 011.06-.29l3.3 1.1a1 1 0 01.684.948V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
+          <span>المكالمات</span>
+        </button>
+        <button data-tab="settings">
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2"/></svg>
+          <span>الإعدادات</span>
+        </button>
+      </nav>
+    </aside>
+
+    <!-- MAIN CHAT PANE -->
+    <main class="chat-pane">
+      <div id="emptyState" class="empty-state">
+        <img src="./icons/icon-192.png" alt="شات" />
+        <h2>أهلاً بيك في شات</h2>
+        <p>اختار محادثة من القائمة أو اضغط على <strong>+</strong> علشان تبدأ محادثة فورية مع أي صديق باستخدام بريده الإلكتروني. تقدر تبعت نص، صور، ريكوردات، ورسائل للعرض لمرة واحدة <strong>①</strong>.</p>
+      </div>
+
+      <div id="activeChatView" class="chat-active hidden">
+        <header class="chat-header">
+          <div class="chat-header-info">
+            <button id="backBtn" class="icon-btn mob-back" title="رجوع">
+              <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+            </button>
+            <div id="activeAvatar" class="avatar avatar-md"></div>
+            <div style="min-width:0">
+              <div id="activeName" class="chat-header-name"></div>
+              <div id="activeStatus" class="chat-header-status"></div>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button id="videoCallBtn" class="icon-btn" title="مكالمة فيديو">
+              <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+            </button>
+            <button id="voiceCallBtn" class="icon-btn" title="مكالمة صوتية">
+              <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 5a2 2 0 012-2h2.28a1 1 0 01.948.684l1.1 3.3a1 1 0 01-.29 1.06l-1.5 1.3a11.04 11.04 0 005.12 5.12l1.3-1.5a1 1 0 011.06-.29l3.3 1.1a1 1 0 01.684.948V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
+            </button>
+            <button id="inChatSearchBtn" class="icon-btn" title="بحث داخل المحادثة">
+              <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div id="inChatSearchBar" class="inchat-search hidden">
+          <input id="inChatSearchInput" type="text" placeholder="ابحث داخل الرسائل..." />
+          <button id="closeInChatSearch" style="font-size:12px;color:var(--muted);padding:0 8px;">إغلاق</button>
+        </div>
+
+        <div id="messagesList" class="messages scroll"></div>
+
+        <div id="typingStrip" class="typing-strip hidden">
+          <span class="dots"><span></span><span></span><span></span></span>
+          <span id="typingLabel">يكتب الآن...</span>
+        </div>
+
+        <div id="replyBar" class="reply-bar hidden">
+          <div style="min-width:0">
+            <div id="replyAuthor" style="font-weight:700;color:var(--primary);"></div>
+            <div id="replyText" style="color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+          </div>
+          <button id="cancelReplyBtn" style="color:var(--muted);font-size:15px;">✕</button>
+        </div>
+
+        <div id="voBanner" class="vo-banner hidden">
+          <span>① عرض مرة واحدة مفعّل — الرسالة أو الصورة أو الريكورد القادم سيُحذف بعد الفتح</span>
+          <button id="cancelVoBtn" style="color:var(--text);font-size:12px;">إلغاء</button>
+        </div>
+
+        <footer class="composer">
+          <div id="emojiPicker" class="emoji-picker hidden"></div>
+
+          <div id="composerMain" class="composer-main">
+            <button id="emojiBtn" class="icon-btn" title="إيموجي">
+              <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M8 14s1.5 2 4 2 4-2 4-2"/><circle cx="9" cy="10" r="0.8" fill="currentColor"/><circle cx="15" cy="10" r="0.8" fill="currentColor"/></svg>
+            </button>
+            <label class="icon-btn" title="إرفاق صورة" style="cursor:pointer;">
+              <input id="imageInput" type="file" accept="image/*" class="hidden" />
+              <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
+            </label>
+            <div class="input-shell">
+              <textarea id="msgInput" rows="1" placeholder="اكتب رسالة..."></textarea>
+              <button id="voToggleBtn" class="vo-toggle" type="button" title="إرسال للعرض مرة واحدة">1</button>
+            </div>
+          </div>
+
+          <div id="recordBar" class="record-bar hidden">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="rec-dot"></span>
+              <span>جاري التسجيل...</span>
+              <span id="recordTimer" style="color:var(--primary);direction:ltr;">00:00</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button id="voRecordToggle" class="vo-toggle" type="button" title="إرسال الريكورد لمرة واحدة">1</button>
+              <button id="cancelRecordBtn" style="color:var(--danger);font-size:12px;">إلغاء</button>
+            </div>
+          </div>
+
+          <button id="sendOrMicBtn" class="send-btn" title="تسجيل صوتي">
+            <svg id="micIcon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 01-14 0v-2M12 19v4m-4 0h8"/></svg>
+            <svg id="sendIcon" class="hidden" style="transform:scaleX(-1);" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12l14-7-4 7 4 7-14-7z"/></svg>
+          </button>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <!-- MODAL: New 1-to-1 Chat -->
+  <div id="newChatModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>محادثة جديدة</h3>
+        <button data-close="newChatModal" style="color:var(--muted);">✕</button>
+      </div>
+      <label class="field">
+        البريد الإلكتروني للصديق (لازم يكون مسجّل في التطبيق)
+        <input id="newChatEmail" type="email" placeholder="friend@example.com" dir="ltr" />
+      </label>
+      <div class="modal-actions">
+        <button id="createChatBtn" class="btn-primary" style="flex:1;">بدء المحادثة</button>
+        <button data-close="newChatModal" class="btn-outline" style="width:auto;">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: New Group -->
+  <div id="newGroupModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>مجموعة جديدة</h3>
+        <button data-close="newGroupModal" style="color:var(--muted);">✕</button>
+      </div>
+      <label class="field">
+        اسم المجموعة
+        <input id="groupNameInput" type="text" placeholder="مثال: شباب الهندسة" />
+      </label>
+      <label class="field">
+        إيميلات الأعضاء (مفصولة بفاصلة)
+        <textarea id="groupEmailsInput" rows="2" placeholder="a@example.com, b@example.com" dir="ltr"></textarea>
+      </label>
+      <div class="color-row" id="groupColorRow"></div>
+      <div class="modal-actions">
+        <button id="createGroupBtn" class="btn-primary" style="flex:1;">إنشاء المجموعة</button>
+        <button data-close="newGroupModal" class="btn-outline" style="width:auto;">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Add Status -->
+  <div id="statusModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>حالة جديدة (24 ساعة)</h3>
+        <button data-close="statusModal" style="color:var(--muted);">✕</button>
+      </div>
+      <textarea id="statusTextInput" rows="4" placeholder="اكتب حالتك هنا..." style="width:100%;border:none;border-radius:14px;padding:18px;text-align:center;color:#fff;font-size:16px;font-weight:700;background:#0f5c45;resize:none;outline:none;"></textarea>
+      <div class="color-row" id="statusColorRow" style="justify-content:center;"></div>
+      <div class="modal-actions">
+        <button id="publishStatusBtn" class="btn-primary">نشر الحالة</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- OVERLAY: Status Viewer -->
+  <div id="statusViewer" class="fullscreen-overlay hidden">
+    <div>
+      <div class="progress-track"><div id="statusProgress" class="progress-fill"></div></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div id="svAvatar" class="avatar avatar-sm" style="background:rgba(255,255,255,0.2);"></div>
+          <div>
+            <div id="svName" style="font-size:14px;font-weight:700;"></div>
+            <div id="svTime" style="font-size:11px;opacity:0.75;"></div>
+          </div>
+        </div>
+        <button id="closeStatusViewer" class="icon-btn" style="color:#fff;background:rgba(0,0,0,0.25);">✕</button>
+      </div>
+    </div>
+    <div id="svBody" style="flex:1;display:flex;align-items:center;justify-content:center;text-align:center;font-size:26px;font-weight:800;line-height:1.6;padding:24px;"></div>
+    <div style="text-align:center;font-size:12px;opacity:0.7;">اضغط إغلاق أو انتظر انتهاء الحالة</div>
+  </div>
+
+  <!-- OVERLAY: View Once Viewer -->
+  <div id="voViewer" class="fullscreen-overlay hidden" oncontextmenu="return false">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div class="vo-circle" style="width:36px;height:36px;">1</div>
+        <div>
+          <div id="voTitle" style="font-size:14px;font-weight:700;"></div>
+          <div id="voMeta" style="font-size:11px;opacity:0.72;"></div>
+        </div>
+      </div>
+      <button id="closeVoViewer" style="padding:7px 14px;border-radius:999px;background:rgba(255,255,255,0.16);color:#fff;font-size:12px;font-weight:700;">إغلاق وحذف</button>
+    </div>
+    <div id="voBody" style="flex:1;display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto;"></div>
+    <div style="text-align:center;font-size:12px;opacity:0.78;background:rgba(255,255,255,0.08);border-radius:999px;padding:8px 16px;margin:0 auto;max-width:420px;">
+      عرض مرة واحدة — بمجرد الإغلاق، سيُحذف المحتوى نهائياً من قاعدة البيانات والتخزين
+    </div>
+  </div>
+
+  <!-- OVERLAY: Call Simulation -->
+  <div id="callOverlay" class="fullscreen-overlay hidden" style="align-items:center;padding:48px 24px;">
+    <div style="text-align:center;">
+      <div id="callKindLabel" style="font-size:12px;color:#00a884;font-weight:700;margin-bottom:4px;"></div>
+      <div id="callName" style="font-size:24px;font-weight:800;"></div>
+      <div id="callTimer" style="font-size:14px;opacity:0.72;margin-top:6px;">جاري الاتصال...</div>
+    </div>
+    <div class="ring-wrap">
+      <span class="ring-wave"></span>
+      <span class="ring-wave" style="animation-delay:0.8s;"></span>
+      <div id="callAvatar" class="avatar avatar-xl"></div>
+    </div>
+    <div style="display:flex;gap:18px;align-items:center;">
+      <button id="endCallBtn" style="width:58px;height:58px;border-radius:999px;background:#dc2626;color:#fff;font-size:22px;" title="إنهاء">✕</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

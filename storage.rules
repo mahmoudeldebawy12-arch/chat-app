@@ -1,0 +1,22 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /chat_media/{chatId}/{fileName} {
+      function isMember() {
+        return request.auth != null &&
+          request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.members;
+      }
+
+      // Only chat members can read or delete chat media (delete is used when View Once closes)
+      allow read, delete: if isMember();
+
+      // Allow images and voice recordings up to 15 MB
+      allow write: if isMember()
+        && request.resource.size < 15 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType.matches('audio/.*')
+        );
+    }
+  }
+}
