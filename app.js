@@ -1,40 +1,36 @@
-import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js';
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js';
 import {
-  getAuth,
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  GoogleAuthProvider,
-  signInWithPopup,
-  updateProfile,
-  signOut
-} from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js';
+  getActiveFirebaseConfig,
+  isFirebaseConfigured,
+  isConfigFromFile,
+  getSavedLocalFirebaseConfig,
+  parseFirebaseConfigText,
+  saveLocalFirebaseConfig,
+  clearLocalFirebaseConfig
+} from './firebase-config.js';
 import {
-  getFirestore,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
-  addDoc,
-  updateDoc,
-  deleteDoc,
-  query,
-  where,
-  orderBy,
-  onSnapshot,
-  serverTimestamp,
-  arrayUnion,
-  increment
-} from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js';
-import {
-  getStorage,
-  ref as storageRef,
-  uploadBytes,
-  getDownloadURL,
-  deleteObject
-} from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-storage.js';
+  subscribeLocal,
+  getLocalSession,
+  localLoginOrRegister,
+  localSignOut,
+  localUpdateProfile,
+  localGetChats,
+  localGetMessages,
+  localGetStatuses,
+  localGetCalls,
+  localGetPeer,
+  localMarkChatRead,
+  localSetTyping,
+  localSendMessage,
+  localToggleReaction,
+  localDeleteMessage,
+  localCloseViewOnce,
+  localCreateChat,
+  localCreateGroup,
+  localPublishStatus,
+  localMarkStatusSeen,
+  localDeleteStatus,
+  localAddCall
+} from './local-backend.js';
 
 const AVATAR_COLORS = ['#0f5c45', '#1d4ed8', '#b45309', '#be185d', '#0f766e', '#4338ca', '#475569'];
 const STATUS_COLORS = ['#0f5c45', '#1e3a8a', '#7c2d12', '#831843', '#115e59', '#3730a3'];
@@ -54,7 +50,9 @@ const escapeHtml = (str = '') => String(str)
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
 const initials = (name = '؟') => {
-  const parts = name.trim().split(/\s+/);
+  const cleaned = String(name || '؟').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (!parts.length) return '؟';
   return parts.length >= 2 ? (parts[0][0] + parts[1][0]).toUpperCase() : parts[0].slice(0, 2).toUpperCase();
 };
 const toMillis = (ts) => {
@@ -128,20 +126,46 @@ function playChime(kind = 'send') {
   } catch {}
 }
 
-// Firebase bootstrap
+// Compress image to data URL for local mode so localStorage stays compact
+function fileToCompressedDataUrl(file, maxDim = 960, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve(String(reader.result));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذر قراءة التسجيل'));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(blob);
+  });
+}
+
+// Backend mode (Firebase when configured, instant local mode otherwise)
 const configured = isFirebaseConfigured();
+let fb = null; // Loaded dynamically only when configured
 let auth = null;
 let db = null;
 let storage = null;
-
-if (configured) {
-  const app = initializeApp(firebaseConfig);
-  auth = getAuth(app);
-  db = getFirestore(app);
-  storage = getStorage(app);
-} else {
-  $('setupBanner').classList.remove('hidden');
-}
 
 // Runtime state
 let authMode = 'login';
@@ -159,6 +183,7 @@ let searchQuery = '';
 let inChatQuery = '';
 let viewOnceMode = false;
 let activeVoMsg = null;
+let activeStatusId = null;
 let selectedGroupColor = AVATAR_COLORS[0];
 let selectedStatusColor = STATUS_COLORS[0];
 let unsubChats = null;
@@ -166,6 +191,7 @@ let unsubMessages = null;
 let unsubStatuses = null;
 let unsubCalls = null;
 let unsubPeer = null;
+let unsubLocal = null;
 let peerProfile = null;
 let typingTimeout = null;
 let mediaRecorder = null;
@@ -174,15 +200,33 @@ let recordStart = 0;
 let recordInterval = null;
 let isRecording = false;
 let callTimer = null;
+let isCallMuted = false;
 let statusTimer = null;
 let lastKnownMsgCount = 0;
+let playingAudioId = null;
 
 function cleanupListeners() {
-  [unsubChats, unsubMessages, unsubStatuses, unsubCalls, unsubPeer].forEach((fn) => {
+  [unsubChats, unsubMessages, unsubStatuses, unsubCalls, unsubPeer, unsubLocal].forEach((fn) => {
     if (typeof fn === 'function') fn();
   });
-  unsubChats = unsubMessages = unsubStatuses = unsubCalls = unsubPeer = null;
+  unsubChats = unsubMessages = unsubStatuses = unsubCalls = unsubPeer = unsubLocal = null;
 }
+
+function updateBackendModeUI() {
+  const local = !configured;
+  $('modeBadge').classList.toggle('hidden', !local);
+  $('quickDemoBtn').classList.toggle('hidden', !local);
+  $('sidebarModeChip').classList.toggle('hidden', !local);
+  $('backendModeStatus').textContent = local ? 'محلي' : 'متصل ✓';
+  $('backendModeStatus').style.color = local ? 'var(--amber)' : 'var(--primary)';
+  $('backendModeSub').textContent = local
+    ? 'وضع تجريبي محلي — اضغط للربط بـ Firebase'
+    : `متصل بمشروع ${getActiveFirebaseConfig().projectId}`;
+  $('newChatEmailLabel').textContent = local
+    ? 'البريد الإلكتروني للصديق (أي بريد يعمل في الوضع المحلي)'
+    : 'البريد الإلكتروني للصديق (لازم يكون مسجّل في التطبيق)';
+}
+updateBackendModeUI();
 
 function authErrorAr(err) {
   const code = err?.code || '';
@@ -193,8 +237,104 @@ function authErrorAr(err) {
   if (code.includes('weak-password')) return 'كلمة المرور ضعيفة — اكتب 6 أحرف على الأقل.';
   if (code.includes('invalid-email')) return 'صيغة البريد الإلكتروني غير صحيحة.';
   if (code.includes('popup-closed-by-user')) return 'تم إغلاق نافذة تسجيل الدخول قبل الإكمال.';
+  if (code.includes('unauthorized-domain')) return 'أضف دومين الموقع في Firebase Auth → Authorized domains.';
   if (code.includes('network-request-failed')) return 'تأكد من اتصالك بالإنترنت وحاول تاني.';
   return err?.message || 'حدث خطأ غير متوقع.';
+}
+
+async function initFirebaseSdk() {
+  const [appMod, authMod, fsMod, stMod] = await Promise.all([
+    import('https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js'),
+    import('https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js'),
+    import('https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js'),
+    import('https://www.gstatic.com/firebasejs/11.1.0/firebase-storage.js')
+  ]);
+  fb = { ...appMod, ...authMod, ...fsMod, ...stMod };
+  const app = fb.initializeApp(getActiveFirebaseConfig());
+  auth = fb.getAuth(app);
+  db = fb.getFirestore(app);
+  storage = fb.getStorage(app);
+
+  fb.onAuthStateChanged(auth, async (user) => {
+    cleanupListeners();
+    currentUser = user;
+    if (!user) {
+      currentProfile = null;
+      activeChatId = null;
+      $('appShell').classList.add('hidden');
+      $('authScreen').classList.remove('hidden');
+      return;
+    }
+
+    currentProfile = await ensureUserDoc(user);
+    enterAppShell();
+    subscribeFirebase();
+  });
+}
+
+function enterAppShell() {
+  $('authScreen').classList.add('hidden');
+  $('appShell').classList.remove('hidden');
+  renderProfileUI();
+}
+
+function enterLocalUser(profile) {
+  cleanupListeners();
+  currentUser = { uid: profile.uid, email: profile.email, displayName: profile.name };
+  currentProfile = profile;
+  enterAppShell();
+  subscribeLocalState();
+}
+
+function subscribeLocalState() {
+  unsubLocal = subscribeLocal(() => {
+    if (!currentUser) return;
+    chats = localGetChats(currentUser.uid);
+    statuses = localGetStatuses();
+    calls = localGetCalls(currentUser.uid);
+    renderChatList();
+    renderStatuses();
+    renderCalls();
+    updateNavBadges();
+
+    if (activeChatId) {
+      const still = chats.find((c) => c.id === activeChatId);
+      if (still) {
+        const disp = chatDisplay(still);
+        peerProfile = disp.peerId ? localGetPeer(disp.peerId) : null;
+        updateActiveHeader(still);
+      }
+      const nextMsgs = localGetMessages(activeChatId);
+      const prevLen = lastKnownMsgCount;
+      activeMessages = nextMsgs;
+      if (prevLen > 0 && nextMsgs.length > prevLen) {
+        const newest = nextMsgs[nextMsgs.length - 1];
+        if (newest && newest.senderId !== currentUser.uid) {
+          playChime('recv');
+          localMarkChatRead(activeChatId, currentUser.uid);
+        }
+      }
+      const changedLen = nextMsgs.length !== prevLen;
+      lastKnownMsgCount = nextMsgs.length;
+      renderMessages();
+      if (changedLen) {
+        const listEl = $('messagesList');
+        requestAnimationFrame(() => { listEl.scrollTop = listEl.scrollHeight; });
+      }
+    }
+  });
+}
+
+// Bootstrap chosen mode
+if (configured) {
+  initFirebaseSdk().catch((err) => {
+    showToast('تعذر تحميل Firebase — تحقق من الإعدادات أو الاتصال', 4000);
+    $('authError').textContent = 'تعذر الاتصال بـ Firebase: ' + (err?.message || '');
+    $('authError').classList.remove('hidden');
+  });
+} else {
+  const saved = getLocalSession();
+  if (saved) enterLocalUser(saved);
 }
 
 // Auth UI events
@@ -217,26 +357,33 @@ $('authTabRegister').addEventListener('click', () => {
 
 $('authForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!configured) {
-    $('authError').textContent = 'من فضلك أضف بيانات Firebase في ملف firebase-config.js أولاً.';
-    $('authError').classList.remove('hidden');
-    return;
-  }
   const email = $('authEmail').value.trim().toLowerCase();
   const password = $('authPassword').value;
   const name = $('authName').value.trim();
   const btn = $('authSubmitBtn');
   $('authError').classList.add('hidden');
-  btn.disabled = true;
 
+  if (!configured) {
+    if (authMode === 'register' && !name) {
+      $('authError').textContent = 'اكتب اسمك الكامل.';
+      $('authError').classList.remove('hidden');
+      return;
+    }
+    const profile = localLoginOrRegister({ mode: authMode, email, name });
+    enterLocalUser(profile);
+    showToast('تم الدخول في وضع التجربة الفورية ⚡');
+    return;
+  }
+
+  btn.disabled = true;
   try {
     if (authMode === 'register') {
       if (!name) throw new Error('اكتب اسمك الكامل.');
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      await updateProfile(cred.user, { displayName: name });
+      const cred = await fb.createUserWithEmailAndPassword(auth, email, password);
+      await fb.updateProfile(cred.user, { displayName: name });
       await ensureUserDoc(cred.user, name);
     } else {
-      await signInWithEmailAndPassword(auth, email, password);
+      await fb.signInWithEmailAndPassword(auth, email, password);
     }
   } catch (err) {
     $('authError').textContent = authErrorAr(err);
@@ -248,21 +395,33 @@ $('authForm').addEventListener('submit', async (e) => {
 
 $('googleSignInBtn').addEventListener('click', async () => {
   if (!configured) {
-    showToast('أضف إعدادات Firebase في firebase-config.js أولاً');
+    const profile = localLoginOrRegister({ mode: 'login', isGoogle: true });
+    enterLocalUser(profile);
+    showToast('تم الدخول بحساب Google تجريبي ⚡');
     return;
   }
   try {
-    const provider = new GoogleAuthProvider();
-    await signInWithPopup(auth, provider);
+    const provider = new fb.GoogleAuthProvider();
+    await fb.signInWithPopup(auth, provider);
   } catch (err) {
     $('authError').textContent = authErrorAr(err);
     $('authError').classList.remove('hidden');
   }
 });
 
+$('quickDemoBtn').addEventListener('click', () => {
+  const profile = localLoginOrRegister({
+    mode: 'login',
+    email: 'demo@chat.local',
+    name: 'مستخدم شات'
+  });
+  enterLocalUser(profile);
+  showToast('أهلاً بيك في شات — كل المميزات شغالة للتجربة! ✨');
+});
+
 async function ensureUserDoc(user, fallbackName) {
-  const ref = doc(db, 'users', user.uid);
-  const snap = await getDoc(ref);
+  const ref = fb.doc(db, 'users', user.uid);
+  const snap = await fb.getDoc(ref);
   const name = fallbackName || user.displayName || (user.email || '').split('@')[0] || 'مستخدم';
   if (!snap.exists()) {
     const profile = {
@@ -272,48 +431,27 @@ async function ensureUserDoc(user, fallbackName) {
       bio: 'مرحباً! أنا أستخدم تطبيق شات.',
       color: pickColor(user.uid),
       online: true,
-      lastSeen: serverTimestamp()
+      lastSeen: fb.serverTimestamp()
     };
-    await setDoc(ref, profile);
+    await fb.setDoc(ref, profile);
     return profile;
   }
-  await updateDoc(ref, { online: true, lastSeen: serverTimestamp() });
+  await fb.updateDoc(ref, { online: true, lastSeen: fb.serverTimestamp() });
   return { ...snap.data(), uid: user.uid };
 }
 
 function setPresence(online) {
-  if (!db || !currentUser) return;
-  updateDoc(doc(db, 'users', currentUser.uid), {
+  if (!configured || !db || !currentUser || !fb) return;
+  fb.updateDoc(fb.doc(db, 'users', currentUser.uid), {
     online,
-    lastSeen: serverTimestamp()
+    lastSeen: fb.serverTimestamp()
   }).catch(() => {});
 }
 
 window.addEventListener('beforeunload', () => setPresence(false));
 document.addEventListener('visibilitychange', () => {
-  if (currentUser) setPresence(!document.hidden);
+  if (configured && currentUser) setPresence(!document.hidden);
 });
-
-// Listen to Auth state
-if (configured) {
-  onAuthStateChanged(auth, async (user) => {
-    cleanupListeners();
-    currentUser = user;
-    if (!user) {
-      currentProfile = null;
-      activeChatId = null;
-      $('appShell').classList.add('hidden');
-      $('authScreen').classList.remove('hidden');
-      return;
-    }
-
-    currentProfile = await ensureUserDoc(user);
-    $('authScreen').classList.add('hidden');
-    $('appShell').classList.remove('hidden');
-    renderProfileUI();
-    subscribeAll();
-  });
-}
 
 function renderProfileUI() {
   if (!currentProfile) return;
@@ -332,11 +470,10 @@ function renderProfileUI() {
   $('toggleSound').checked = soundEnabled;
 }
 
-// Subscriptions
-function subscribeAll() {
-  // Chats
-  const cq = query(collection(db, 'chats'), where('members', 'array-contains', currentUser.uid));
-  unsubChats = onSnapshot(cq, (snap) => {
+// Firebase Subscriptions
+function subscribeFirebase() {
+  const cq = fb.query(fb.collection(db, 'chats'), fb.where('members', 'array-contains', currentUser.uid));
+  unsubChats = fb.onSnapshot(cq, (snap) => {
     chats = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     chats.sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt));
     renderChatList();
@@ -347,8 +484,7 @@ function subscribeAll() {
     }
   });
 
-  // Statuses (filter 24h in client to avoid composite index)
-  unsubStatuses = onSnapshot(collection(db, 'statuses'), (snap) => {
+  unsubStatuses = fb.onSnapshot(fb.collection(db, 'statuses'), (snap) => {
     const now = Date.now();
     statuses = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
@@ -358,9 +494,8 @@ function subscribeAll() {
     updateNavBadges();
   });
 
-  // Calls
-  const clq = query(collection(db, 'calls'), where('members', 'array-contains', currentUser.uid));
-  unsubCalls = onSnapshot(clq, (snap) => {
+  const clq = fb.query(fb.collection(db, 'calls'), fb.where('members', 'array-contains', currentUser.uid));
+  unsubCalls = fb.onSnapshot(clq, (snap) => {
     calls = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -394,11 +529,12 @@ function voPreviewLabel(m) {
     return '⊘ تم فتح الرسالة';
   }
   if (m.type === 'image') return '① صورة لمرة واحدة';
-  if (m.type === 'voice') return `① ريكورد لمرة واحدة`;
+  if (m.type === 'voice') return '① ريكورد لمرة واحدة';
   return '① رسالة لمرة واحدة';
 }
 
 function updateNavBadges() {
+  if (!currentUser) return;
   const totalUnread = chats.reduce((acc, c) => acc + ((c.unread && c.unread[currentUser.uid]) || 0), 0);
   const badge = $('railUnreadBadge');
   if (totalUnread > 0) {
@@ -415,6 +551,7 @@ function tickSvg(isRead) {
 }
 
 function renderChatList() {
+  if (!currentUser) return;
   const q = searchQuery.trim().toLowerCase();
   let items = [...chats];
   if (activeFilter === 'unread') items = items.filter((c) => ((c.unread && c.unread[currentUser.uid]) || 0) > 0);
@@ -428,7 +565,7 @@ function renderChatList() {
 
   const list = $('chatList');
   if (!items.length) {
-    list.innerHTML = `<div class="empty-hint">مفيش محادثات حالياً.<br/>اضغط على <strong>+</strong> فوق وأضف بريد صديقك لبدء الدردشة.</div>`;
+    list.innerHTML = `<div class="empty-hint">مفيش محادثات حالياً.<br/>اضغط على <strong>+</strong> فوق لبدء محادثة جديدة.</div>`;
     return;
   }
 
@@ -439,8 +576,8 @@ function renderChatList() {
     const isTyping = Object.entries(c.typing || {}).some(([uid, val]) => uid !== currentUser.uid && val);
     const preview = isTyping ? 'يكتب الآن...' : (c.lastMessage || 'ابدأ المحادثة الآن');
     return `
-      <button class="chat-item ${c.id === activeChatId ? 'active' : ''}" data-chat-id="${c.id}">
-        <div class="avatar avatar-md" style="background:${disp.color}">${initials(disp.name)}</div>
+      <button class="chat-item ${c.id === activeChatId ? 'active' : ''}" data-chat-id="${escapeHtml(c.id)}">
+        <div class="avatar avatar-md" style="background:${disp.color}">${escapeHtml(initials(disp.name))}</div>
         <div class="chat-meta">
           <div class="chat-top">
             <span class="chat-name">${escapeHtml(disp.name)}</span>
@@ -449,7 +586,7 @@ function renderChatList() {
           <div class="chat-bottom">
             <span class="chat-preview" style="${isTyping ? 'color:var(--primary);font-weight:700;' : ''}">
               ${isMeLast && !isTyping ? tickSvg(c.lastMessageRead) : ''}
-              ${escapeHtml(preview)}
+              <span class="chat-preview-text">${escapeHtml(preview)}</span>
             </span>
             ${unread ? `<span class="badge">${unread}</span>` : ''}
           </div>
@@ -470,22 +607,38 @@ function openChat(chatId) {
   replyToMsg = null;
   inChatQuery = '';
   lastKnownMsgCount = 0;
+  playingAudioId = null;
   $('inChatSearchBar').classList.add('hidden');
   $('inChatSearchInput').value = '';
   $('emptyState').classList.add('hidden');
   $('activeChatView').classList.remove('hidden');
   $('appShell').classList.add('mobile-chat-open');
 
-  // Clear unread count for me
-  updateDoc(doc(db, 'chats', chatId), { [`unread.${currentUser.uid}`]: 0 }).catch(() => {});
-
-  if (unsubMessages) unsubMessages();
-  if (unsubPeer) unsubPeer();
+  if (unsubMessages) { unsubMessages(); unsubMessages = null; }
+  if (unsubPeer) { unsubPeer(); unsubPeer = null; }
   peerProfile = null;
+
+  if (!configured) {
+    const disp = chatDisplay(chat);
+    peerProfile = disp.peerId ? localGetPeer(disp.peerId) : null;
+    localMarkChatRead(chatId, currentUser.uid);
+    activeMessages = localGetMessages(chatId);
+    lastKnownMsgCount = activeMessages.length;
+    updateActiveHeader(chat);
+    renderReplyBar();
+    renderChatList();
+    renderMessages();
+    const listEl = $('messagesList');
+    requestAnimationFrame(() => { listEl.scrollTop = listEl.scrollHeight; });
+    return;
+  }
+
+  // Firebase mode
+  fb.updateDoc(fb.doc(db, 'chats', chatId), { [`unread.${currentUser.uid}`]: 0 }).catch(() => {});
 
   const disp = chatDisplay(chat);
   if (disp.peerId) {
-    unsubPeer = onSnapshot(doc(db, 'users', disp.peerId), (snap) => {
+    unsubPeer = fb.onSnapshot(fb.doc(db, 'users', disp.peerId), (snap) => {
       peerProfile = snap.exists() ? snap.data() : null;
       const latestChat = chats.find((c) => c.id === activeChatId) || chat;
       updateActiveHeader(latestChat);
@@ -495,8 +648,8 @@ function openChat(chatId) {
   renderReplyBar();
   renderChatList();
 
-  const mq = query(collection(db, 'chats', chatId, 'messages'), orderBy('createdAt', 'asc'));
-  unsubMessages = onSnapshot(mq, (snap) => {
+  const mq = fb.query(fb.collection(db, 'chats', chatId, 'messages'), fb.orderBy('createdAt', 'asc'));
+  unsubMessages = fb.onSnapshot(mq, (snap) => {
     activeMessages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (lastKnownMsgCount > 0 && activeMessages.length > lastKnownMsgCount) {
       const newest = activeMessages[activeMessages.length - 1];
@@ -504,17 +657,16 @@ function openChat(chatId) {
     }
     lastKnownMsgCount = activeMessages.length;
 
-    // Mark incoming unseen messages as seen
     snap.docs.forEach((d) => {
       const m = d.data();
       if (m.senderId !== currentUser.uid && !(m.seenBy || []).includes(currentUser.uid)) {
-        updateDoc(d.ref, { seenBy: arrayUnion(currentUser.uid) }).catch(() => {});
+        fb.updateDoc(d.ref, { seenBy: fb.arrayUnion(currentUser.uid) }).catch(() => {});
       }
     });
     if (activeMessages.length) {
       const last = activeMessages[activeMessages.length - 1];
       if (last.senderId !== currentUser.uid) {
-        updateDoc(doc(db, 'chats', chatId), { lastMessageRead: true, [`unread.${currentUser.uid}`]: 0 }).catch(() => {});
+        fb.updateDoc(fb.doc(db, 'chats', chatId), { lastMessageRead: true, [`unread.${currentUser.uid}`]: 0 }).catch(() => {});
       }
     }
 
@@ -528,7 +680,7 @@ function updateActiveHeader(chat) {
   const disp = chatDisplay(chat);
   const av = $('activeAvatar');
   av.style.background = disp.color;
-  av.innerHTML = `${initials(disp.name)}${peerProfile?.online ? '<span class="online-dot"></span>' : ''}`;
+  av.innerHTML = `${escapeHtml(initials(disp.name))}${peerProfile?.online ? '<span class="online-dot"></span>' : ''}`;
   $('activeName').textContent = disp.name;
 
   const typingUsers = Object.entries(chat.typing || {}).filter(([uid, val]) => uid !== currentUser.uid && val);
@@ -555,7 +707,48 @@ function renderReplyBar() {
   $('replyAuthor').textContent = replyToMsg.senderId === currentUser.uid ? 'أنت' : (replyToMsg.senderName || '');
   $('replyText').textContent = replyToMsg.viewOnce
     ? voPreviewLabel(replyToMsg)
-    : replyToMsg.type === 'image' ? '📷 صورة' : (replyToMsg.text || '');
+    : replyToMsg.type === 'image' ? '📷 صورة' : replyToMsg.type === 'voice' ? '🎤 رسالة صوتية' : (replyToMsg.text || '');
+}
+
+function bindAudioPlayer(btn, audioEl, waveContainer) {
+  if (!btn || !audioEl) return;
+  const bars = waveContainer ? [...waveContainer.querySelectorAll('.wave-bar')] : [];
+
+  const resetVisuals = () => {
+    btn.textContent = '▶';
+    bars.forEach((b) => b.classList.remove('played'));
+    if (playingAudioId === audioEl.id) playingAudioId = null;
+  };
+
+  audioEl.addEventListener('timeupdate', () => {
+    if (!audioEl.duration || !bars.length) return;
+    const ratio = audioEl.currentTime / audioEl.duration;
+    const activeCount = Math.round(ratio * bars.length);
+    bars.forEach((b, i) => b.classList.toggle('played', i < activeCount));
+  });
+  audioEl.addEventListener('ended', resetVisuals);
+  audioEl.addEventListener('pause', () => {
+    if (!audioEl.ended) btn.textContent = '▶';
+  });
+
+  btn.addEventListener('click', () => {
+    if (!audioEl.paused) {
+      audioEl.pause();
+      return;
+    }
+    // Pause any other playing audio
+    document.querySelectorAll('audio').forEach((a) => {
+      if (a !== audioEl && !a.paused) a.pause();
+    });
+    document.querySelectorAll('.play-btn').forEach((p) => { if (p !== btn) p.textContent = '▶'; });
+
+    playingAudioId = audioEl.id;
+    btn.textContent = '⏸';
+    audioEl.play().catch(() => {
+      resetVisuals();
+      showToast('تعذر تشغيل الصوت');
+    });
+  });
 }
 
 function renderMessages() {
@@ -602,7 +795,7 @@ function renderMessages() {
       } else {
         const label = m.type === 'image' ? 'صورة' : m.type === 'voice' ? `ريكورد (${m.duration || '0:05'})` : 'رسالة';
         body = `
-          <button class="vo-btn" data-open-vo="${m.id}">
+          <button class="vo-btn" data-open-vo="${escapeHtml(m.id)}">
             <span class="vo-circle">1</span>
             <div>
               <div style="font-size:13px;font-weight:700;">${escapeHtml(label)} لمرة واحدة</div>
@@ -612,15 +805,15 @@ function renderMessages() {
         `;
       }
     } else if (m.type === 'image' && m.mediaUrl) {
-      body = `<img class="msg-img" src="${escapeHtml(m.mediaUrl)}" alt="صورة" loading="lazy" />`;
+      body = `<img class="msg-img" data-lightbox="${escapeHtml(m.mediaUrl)}" src="${escapeHtml(m.mediaUrl)}" alt="صورة" loading="lazy" />`;
     } else if (m.type === 'voice') {
       const bars = [10, 17, 12, 22, 16, 20, 13, 24, 15, 11, 19, 13, 17, 10].map((h) => `<span class="wave-bar" style="height:${h}px"></span>`).join('');
       body = `
         <div class="voice-row">
-          <button class="play-btn" data-play="${m.id}" title="تشغيل">▶</button>
-          <div class="waveform">${bars}</div>
+          <button class="play-btn" data-play="${escapeHtml(m.id)}" title="تشغيل">▶</button>
+          <div class="waveform" id="wave_${escapeHtml(m.id)}">${bars}</div>
           <span style="font-size:11px;opacity:0.8;direction:ltr;">${escapeHtml(m.duration || '0:05')}</span>
-          ${m.mediaUrl ? `<audio id="aud_${m.id}" src="${escapeHtml(m.mediaUrl)}" class="hidden"></audio>` : ''}
+          ${m.mediaUrl ? `<audio id="aud_${escapeHtml(m.id)}" src="${escapeHtml(m.mediaUrl)}" preload="metadata" class="hidden"></audio>` : ''}
         </div>
       `;
     } else {
@@ -644,10 +837,10 @@ function renderMessages() {
             </div>
           </div>
           <div class="msg-actions">
-            <button class="mini-act" data-act="reply" data-id="${m.id}" title="رد">↩</button>
-            <button class="mini-act" data-act="react" data-id="${m.id}" data-emoji="❤️" title="إعجاب">❤️</button>
-            <button class="mini-act" data-act="react" data-id="${m.id}" data-emoji="👍" title="موافق">👍</button>
-            ${isMe ? `<button class="mini-act" data-act="delete" data-id="${m.id}" style="color:var(--danger);" title="حذف">✕</button>` : ''}
+            <button class="mini-act" data-act="reply" data-id="${escapeHtml(m.id)}" title="رد">↩</button>
+            <button class="mini-act" data-act="react" data-id="${escapeHtml(m.id)}" data-emoji="❤️" title="إعجاب">❤️</button>
+            <button class="mini-act" data-act="react" data-id="${escapeHtml(m.id)}" data-emoji="👍" title="موافق">👍</button>
+            ${isMe ? `<button class="mini-act" data-act="delete" data-id="${escapeHtml(m.id)}" style="color:var(--danger);" title="حذف">✕</button>` : ''}
           </div>
         </div>
         ${reactHtml}
@@ -659,44 +852,50 @@ function renderMessages() {
     btn.addEventListener('click', () => openViewOnce(btn.dataset.openVo));
   });
 
-  container.querySelectorAll('[data-play]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const aud = $(`aud_${btn.dataset.play}`);
-      if (aud) aud.play().catch(() => showToast('تعذر تشغيل الصوت'));
-      const bars = btn.parentElement.querySelectorAll('.wave-bar');
-      bars.forEach((b, i) => {
-        b.classList.remove('played');
-        setTimeout(() => b.classList.add('played'), i * 120);
-      });
-      setTimeout(() => bars.forEach((b) => b.classList.remove('played')), bars.length * 120 + 400);
+  container.querySelectorAll('[data-lightbox]').forEach((img) => {
+    img.addEventListener('click', () => {
+      const url = img.dataset.lightbox;
+      $('lightboxImg').src = url;
+      $('lightboxDownload').href = url;
+      $('imgLightbox').classList.remove('hidden');
     });
+  });
+
+  container.querySelectorAll('[data-play]').forEach((btn) => {
+    const id = btn.dataset.play;
+    bindAudioPlayer(btn, $(`aud_${id}`), $(`wave_${id}`));
   });
 
   container.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const msg = activeMessages.find((x) => x.id === btn.dataset.id);
       if (!msg) return;
-      const mRef = doc(db, 'chats', activeChatId, 'messages', msg.id);
       if (btn.dataset.act === 'reply') {
         replyToMsg = msg;
         renderReplyBar();
         $('msgInput').focus();
       } else if (btn.dataset.act === 'react') {
-        const cur = msg.reactions?.[currentUser.uid];
-        await updateDoc(mRef, {
-          [`reactions.${currentUser.uid}`]: cur === btn.dataset.emoji ? '' : btn.dataset.emoji
-        }).catch(() => {});
-      } else if (btn.dataset.act === 'delete') {
-        if (msg.storagePath) {
-          deleteObject(storageRef(storage, msg.storagePath)).catch(() => {});
+        if (!configured) {
+          localToggleReaction(activeChatId, msg.id, currentUser.uid, btn.dataset.emoji);
+        } else {
+          const cur = msg.reactions?.[currentUser.uid];
+          await fb.updateDoc(fb.doc(db, 'chats', activeChatId, 'messages', msg.id), {
+            [`reactions.${currentUser.uid}`]: cur === btn.dataset.emoji ? '' : btn.dataset.emoji
+          }).catch(() => {});
         }
-        await deleteDoc(mRef).catch(() => showToast('تعذر حذف الرسالة'));
+      } else if (btn.dataset.act === 'delete') {
+        if (!configured) {
+          localDeleteMessage(activeChatId, msg.id);
+        } else {
+          if (msg.storagePath) fb.deleteObject(fb.ref(storage, msg.storagePath)).catch(() => {});
+          await fb.deleteDoc(fb.doc(db, 'chats', activeChatId, 'messages', msg.id)).catch(() => showToast('تعذر حذف الرسالة'));
+        }
       }
     });
   });
 }
 
-// View Once logic (true content & storage cleanup on close)
+// View Once logic
 function updateVoUI() {
   $('voBanner').classList.toggle('hidden', !viewOnceMode);
   $('voToggleBtn').classList.toggle('active', viewOnceMode);
@@ -723,20 +922,10 @@ function openViewOnce(msgId) {
           <div class="waveform" id="voWave" style="height:36px;">${bars}</div>
           <span style="font-size:12px;direction:ltr;">${escapeHtml(msg.duration || '0:05')}</span>
         </div>
-        ${msg.mediaUrl ? `<audio id="voAudio" src="${escapeHtml(msg.mediaUrl)}" class="hidden"></audio>` : ''}
+        ${msg.mediaUrl ? `<audio id="voAudio" src="${escapeHtml(msg.mediaUrl)}" preload="metadata" class="hidden"></audio>` : ''}
       </div>
     `;
-    const playBtn = $('voPlayBtn');
-    if (playBtn) {
-      playBtn.addEventListener('click', () => {
-        const a = $('voAudio');
-        if (a) a.play().catch(() => {});
-        document.querySelectorAll('#voWave .wave-bar').forEach((b, i) => {
-          b.classList.remove('played');
-          setTimeout(() => b.classList.add('played'), i * 120);
-        });
-      });
-    }
+    bindAudioPlayer($('voPlayBtn'), $('voAudio'), $('voWave'));
   } else {
     body.innerHTML = `<div style="max-width:520px;width:100%;background:rgba(255,255,255,0.1);border-radius:20px;padding:28px;text-align:center;font-size:22px;font-weight:700;line-height:1.6;white-space:pre-wrap;">${escapeHtml(msg.text || '')}</div>`;
   }
@@ -755,21 +944,24 @@ async function closeViewOnce() {
   if (activeVoMsg) {
     const { chatId, msgId, storagePath } = activeVoMsg;
     activeVoMsg = null;
+    if (!configured) {
+      localCloseViewOnce(chatId, msgId, currentUser.uid);
+      showToast('تم فتح الرسالة وحذف محتواها نهائياً ⊘');
+      return;
+    }
     try {
-      await updateDoc(doc(db, 'chats', chatId, 'messages', msgId), {
+      await fb.updateDoc(fb.doc(db, 'chats', chatId, 'messages', msgId), {
         opened: true,
-        openedBy: arrayUnion(currentUser.uid),
+        openedBy: fb.arrayUnion(currentUser.uid),
         text: '',
         mediaUrl: '',
         storagePath: ''
       });
-      await updateDoc(doc(db, 'chats', chatId), {
+      await fb.updateDoc(fb.doc(db, 'chats', chatId), {
         lastMessage: '⊘ تم فتح رسالة لمرة واحدة',
         lastMessageViewOnce: true
       });
-      if (storagePath) {
-        deleteObject(storageRef(storage, storagePath)).catch(() => {});
-      }
+      if (storagePath) fb.deleteObject(fb.ref(storage, storagePath)).catch(() => {});
     } catch {}
   }
 }
@@ -794,41 +986,53 @@ async function sendChatMessage(payload) {
     opened: false,
     openedBy: [],
     seenBy: [currentUser.uid],
-    reactions: {},
-    createdAt: serverTimestamp()
+    reactions: {}
   };
 
   if (replyToMsg) {
     msgData.replyTo = {
       author: replyToMsg.senderId === currentUser.uid ? 'أنت' : (replyToMsg.senderName || ''),
-      text: replyToMsg.viewOnce ? voPreviewLabel(replyToMsg) : replyToMsg.type === 'image' ? '📷 صورة' : (replyToMsg.text || '')
+      text: replyToMsg.viewOnce ? voPreviewLabel(replyToMsg) : replyToMsg.type === 'image' ? '📷 صورة' : replyToMsg.type === 'voice' ? '🎤 رسالة صوتية' : (replyToMsg.text || '')
     };
     replyToMsg = null;
     renderReplyBar();
   }
 
-  try {
-    await addDoc(collection(db, 'chats', chat.id, 'messages'), msgData);
-    const preview = isVo
-      ? voPreviewLabel({ ...msgData, opened: false })
-      : msgData.type === 'image'
-        ? '📷 صورة'
-        : msgData.type === 'voice'
-          ? `🎤 رسالة صوتية (${msgData.duration || '0:05'})`
-          : msgData.text;
+  const preview = isVo
+    ? voPreviewLabel({ ...msgData, opened: false })
+    : msgData.type === 'image'
+      ? '📷 صورة'
+      : msgData.type === 'voice'
+        ? `🎤 رسالة صوتية (${msgData.duration || '0:05'})`
+        : msgData.text;
 
+  if (!configured) {
+    try {
+      localSendMessage(chat.id, msgData, preview);
+      playChime('send');
+    } catch (err) {
+      showToast(err.message || 'تعذر إرسال الرسالة');
+    }
+    return;
+  }
+
+  try {
+    await fb.addDoc(fb.collection(db, 'chats', chat.id, 'messages'), {
+      ...msgData,
+      createdAt: fb.serverTimestamp()
+    });
     const updates = {
       lastMessage: preview,
       lastMessageViewOnce: isVo,
       lastMessageSender: currentUser.uid,
       lastMessageRead: false,
-      lastMessageAt: serverTimestamp(),
+      lastMessageAt: fb.serverTimestamp(),
       [`typing.${currentUser.uid}`]: false
     };
     (chat.members || []).forEach((uid) => {
-      if (uid !== currentUser.uid) updates[`unread.${uid}`] = increment(1);
+      if (uid !== currentUser.uid) updates[`unread.${uid}`] = fb.increment(1);
     });
-    await updateDoc(doc(db, 'chats', chat.id), updates);
+    await fb.updateDoc(fb.doc(db, 'chats', chat.id), updates);
     playChime('send');
   } catch (err) {
     showToast('تعذر إرسال الرسالة: ' + (err.message || ''));
@@ -837,12 +1041,21 @@ async function sendChatMessage(payload) {
 
 // Typing indicator
 function emitTyping() {
-  if (!db || !activeChatId || !currentUser) return;
-  updateDoc(doc(db, 'chats', activeChatId), { [`typing.${currentUser.uid}`]: true }).catch(() => {});
+  if (!activeChatId || !currentUser) return;
+  if (!configured) {
+    localSetTyping(activeChatId, currentUser.uid, true);
+    clearTimeout(typingTimeout);
+    typingTimeout = setTimeout(() => {
+      if (activeChatId && currentUser) localSetTyping(activeChatId, currentUser.uid, false);
+    }, 1500);
+    return;
+  }
+  if (!db) return;
+  fb.updateDoc(fb.doc(db, 'chats', activeChatId), { [`typing.${currentUser.uid}`]: true }).catch(() => {});
   clearTimeout(typingTimeout);
   typingTimeout = setTimeout(() => {
     if (activeChatId && currentUser) {
-      updateDoc(doc(db, 'chats', activeChatId), { [`typing.${currentUser.uid}`]: false }).catch(() => {});
+      fb.updateDoc(fb.doc(db, 'chats', activeChatId), { [`typing.${currentUser.uid}`]: false }).catch(() => {});
     }
   }, 1800);
 }
@@ -852,19 +1065,35 @@ $('imageInput').addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file || !activeChatId) return;
+  if (!file.type.startsWith('image/')) {
+    showToast('اختار ملف صورة صحيح');
+    return;
+  }
   if (file.size > 15 * 1024 * 1024) {
     showToast('حجم الصورة أكبر من 15 ميجابايت');
     return;
   }
+
+  if (!configured) {
+    showToast('جاري تجهيز الصورة...');
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file);
+      await sendChatMessage({ type: 'image', mediaUrl: dataUrl });
+    } catch (err) {
+      showToast(err.message || 'تعذر إرسال الصورة');
+    }
+    return;
+  }
+
   showToast('جاري رفع الصورة...');
   try {
     const safeName = file.name.replace(/[^\w.\-]/g, '_');
     const path = `chat_media/${activeChatId}/${Date.now()}_${safeName}`;
-    const ref = storageRef(storage, path);
-    await uploadBytes(ref, file);
-    const url = await getDownloadURL(ref);
+    const ref = fb.ref(storage, path);
+    await fb.uploadBytes(ref, file);
+    const url = await fb.getDownloadURL(ref);
     await sendChatMessage({ type: 'image', mediaUrl: url, storagePath: path });
-  } catch (err) {
+  } catch {
     showToast('فشل رفع الصورة — تأكد من تفعيل Storage Rules');
   }
 });
@@ -878,7 +1107,7 @@ function updateSendMicIcon() {
 }
 
 async function startRecording() {
-  if (!navigator.mediaDevices?.getUserMedia) {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
     showToast('المتصفح لا يدعم تسجيل الصوت');
     return;
   }
@@ -886,7 +1115,7 @@ async function startRecording() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     recordChunks = [];
     mediaRecorder = new MediaRecorder(stream);
-    mediaRecorder.ondataavailable = (ev) => recordChunks.push(ev.data);
+    mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) recordChunks.push(ev.data); };
     mediaRecorder.start();
 
     isRecording = true;
@@ -922,13 +1151,24 @@ function stopRecording(sendIt) {
   rec.onstop = async () => {
     rec.stream.getTracks().forEach((t) => t.stop());
     if (!sendIt || !recordChunks.length || !activeChatId) return;
+    const blob = new Blob(recordChunks, { type: rec.mimeType || 'audio/webm' });
+
+    if (!configured) {
+      try {
+        const dataUrl = await blobToDataUrl(blob);
+        await sendChatMessage({ type: 'voice', mediaUrl: dataUrl, duration });
+      } catch (err) {
+        showToast(err.message || 'تعذر حفظ التسجيل');
+      }
+      return;
+    }
+
     showToast('جاري رفع الريكورد...');
     try {
-      const blob = new Blob(recordChunks, { type: rec.mimeType || 'audio/webm' });
       const path = `chat_media/${activeChatId}/${Date.now()}.webm`;
-      const ref = storageRef(storage, path);
-      await uploadBytes(ref, blob);
-      const url = await getDownloadURL(ref);
+      const ref = fb.ref(storage, path);
+      await fb.uploadBytes(ref, blob);
+      const url = await fb.getDownloadURL(ref);
       await sendChatMessage({ type: 'voice', mediaUrl: url, storagePath: path, duration });
     } catch {
       showToast('فشل رفع الريكورد — تأكد من تفعيل Storage');
@@ -951,13 +1191,23 @@ function triggerSendOrMic() {
 }
 
 // Create 1-to-1 Chat by Email
-$('createChatBtn').addEventListener('click', async () => {
+async function handleCreateChat() {
   const email = $('newChatEmail').value.trim().toLowerCase();
   if (!email) return;
   if (email === currentProfile.email) { showToast('ده بريدك الإلكتروني الشخصي'); return; }
+
+  if (!configured) {
+    const chatId = localCreateChat(currentProfile, email);
+    $('newChatModal').classList.add('hidden');
+    $('newChatEmail').value = '';
+    switchTab('chats');
+    setTimeout(() => openChat(chatId), 50);
+    return;
+  }
+
   try {
-    const q = query(collection(db, 'users'), where('email', '==', email));
-    const snap = await getDocs(q);
+    const q = fb.query(fb.collection(db, 'users'), fb.where('email', '==', email));
+    const snap = await fb.getDocs(q);
     if (snap.empty) {
       showToast('المستخدم ده لسه مسجّلش في التطبيق');
       return;
@@ -965,10 +1215,10 @@ $('createChatBtn').addEventListener('click', async () => {
     const peerDoc = snap.docs[0];
     const peer = { uid: peerDoc.id, ...peerDoc.data() };
     const chatId = [currentUser.uid, peer.uid].sort().join('_');
-    const cRef = doc(db, 'chats', chatId);
-    const exists = await getDoc(cRef);
+    const cRef = fb.doc(db, 'chats', chatId);
+    const exists = await fb.getDoc(cRef);
     if (!exists.exists()) {
-      await setDoc(cRef, {
+      await fb.setDoc(cRef, {
         isGroup: false,
         members: [currentUser.uid, peer.uid],
         memberProfiles: {
@@ -979,17 +1229,19 @@ $('createChatBtn').addEventListener('click', async () => {
         typing: {},
         createdBy: currentUser.uid,
         lastMessage: '',
-        lastMessageAt: serverTimestamp()
+        lastMessageAt: fb.serverTimestamp()
       });
     }
     $('newChatModal').classList.add('hidden');
     $('newChatEmail').value = '';
     switchTab('chats');
     setTimeout(() => openChat(chatId), 200);
-  } catch (err) {
+  } catch {
     showToast('تعذر إنشاء المحادثة');
   }
-});
+}
+$('createChatBtn').addEventListener('click', handleCreateChat);
+$('newChatEmail').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleCreateChat(); });
 
 // Create Group Chat
 function renderColorSwatches(containerId, list, selected, onPick) {
@@ -1002,6 +1254,17 @@ $('createGroupBtn').addEventListener('click', async () => {
   const name = $('groupNameInput').value.trim();
   const emails = $('groupEmailsInput').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (!name) { showToast('اكتب اسم المجموعة'); return; }
+
+  if (!configured) {
+    const id = localCreateGroup(currentProfile, { name, emails, color: selectedGroupColor });
+    $('newGroupModal').classList.add('hidden');
+    $('groupNameInput').value = '';
+    $('groupEmailsInput').value = '';
+    switchTab('chats');
+    setTimeout(() => openChat(id), 50);
+    return;
+  }
+
   const members = [currentUser.uid];
   const memberProfiles = {
     [currentUser.uid]: { name: currentProfile.name, email: currentProfile.email, color: currentProfile.color }
@@ -1010,7 +1273,7 @@ $('createGroupBtn').addEventListener('click', async () => {
 
   for (const em of emails) {
     if (em === currentProfile.email) continue;
-    const snap = await getDocs(query(collection(db, 'users'), where('email', '==', em)));
+    const snap = await fb.getDocs(fb.query(fb.collection(db, 'users'), fb.where('email', '==', em)));
     if (!snap.empty) {
       const p = snap.docs[0];
       if (!members.includes(p.id)) {
@@ -1021,7 +1284,7 @@ $('createGroupBtn').addEventListener('click', async () => {
       }
     }
   }
-  const ref = await addDoc(collection(db, 'chats'), {
+  const ref = await fb.addDoc(fb.collection(db, 'chats'), {
     isGroup: true,
     name,
     color: selectedGroupColor,
@@ -1031,7 +1294,7 @@ $('createGroupBtn').addEventListener('click', async () => {
     typing: {},
     createdBy: currentUser.uid,
     lastMessage: 'تم إنشاء المجموعة',
-    lastMessageAt: serverTimestamp()
+    lastMessageAt: fb.serverTimestamp()
   });
   $('newGroupModal').classList.add('hidden');
   $('groupNameInput').value = '';
@@ -1042,6 +1305,7 @@ $('createGroupBtn').addEventListener('click', async () => {
 
 // Statuses
 function renderStatuses() {
+  if (!currentUser) return;
   const el = $('statusesList');
   if (!statuses.length) {
     el.innerHTML = `<div class="empty-hint">مفيش حالات منشورة حالياً.</div>`;
@@ -1050,9 +1314,9 @@ function renderStatuses() {
   el.innerHTML = statuses.map((s) => {
     const seen = s.authorId === currentUser.uid || (s.seenBy || []).includes(currentUser.uid);
     return `
-      <button class="chat-item" data-sid="${s.id}">
+      <button class="chat-item" data-sid="${escapeHtml(s.id)}">
         <div class="status-ring ${seen ? 'seen' : ''}">
-          <div class="avatar avatar-md" style="background:${s.color || '#0f5c45'}">${initials(s.authorName)}</div>
+          <div class="avatar avatar-md" style="background:${s.color || '#0f5c45'}">${escapeHtml(initials(s.authorName))}</div>
         </div>
         <div class="chat-meta">
           <div class="chat-name">${escapeHtml(s.authorId === currentUser.uid ? 'حالتي' : s.authorName)}</div>
@@ -1067,16 +1331,19 @@ function renderStatuses() {
 function openStatusViewer(id) {
   const s = statuses.find((x) => x.id === id);
   if (!s) return;
+  activeStatusId = id;
   if (s.authorId !== currentUser.uid) {
-    updateDoc(doc(db, 'statuses', id), { seenBy: arrayUnion(currentUser.uid) }).catch(() => {});
+    if (!configured) localMarkStatusSeen(id, currentUser.uid);
+    else fb.updateDoc(fb.doc(db, 'statuses', id), { seenBy: fb.arrayUnion(currentUser.uid) }).catch(() => {});
   }
   const v = $('statusViewer');
   v.style.background = s.color || '#0f5c45';
   v.classList.remove('hidden');
   $('svAvatar').textContent = initials(s.authorName);
-  $('svName').textContent = s.authorName;
+  $('svName').textContent = s.authorId === currentUser.uid ? 'حالتي' : s.authorName;
   $('svTime').textContent = fmtTime(s.createdAt);
   $('svBody').textContent = s.text;
+  $('deleteStatusBtn').classList.toggle('hidden', s.authorId !== currentUser.uid);
 
   let pct = 0;
   $('statusProgress').style.width = '0%';
@@ -1087,29 +1354,51 @@ function openStatusViewer(id) {
     if (pct >= 100) {
       clearInterval(statusTimer);
       v.classList.add('hidden');
+      activeStatusId = null;
     }
   }, 100);
 }
 
+$('deleteStatusBtn').addEventListener('click', async () => {
+  if (!activeStatusId) return;
+  const id = activeStatusId;
+  clearInterval(statusTimer);
+  $('statusViewer').classList.add('hidden');
+  activeStatusId = null;
+  if (!configured) {
+    localDeleteStatus(id, currentUser.uid);
+    showToast('تم حذف الحالة');
+  } else {
+    await fb.deleteDoc(fb.doc(db, 'statuses', id)).catch(() => showToast('تعذر حذف الحالة'));
+    showToast('تم حذف الحالة');
+  }
+});
+
 $('publishStatusBtn').addEventListener('click', async () => {
   const text = $('statusTextInput').value.trim();
-  if (!text) return;
-  await addDoc(collection(db, 'statuses'), {
-    authorId: currentUser.uid,
-    authorName: currentProfile.name,
-    color: selectedStatusColor,
-    text,
-    seenBy: [currentUser.uid],
-    createdAt: serverTimestamp(),
-    expiresAt: Date.now() + 24 * 60 * 60 * 1000
-  });
+  if (!text) { showToast('اكتب نص الحالة أولاً'); return; }
+
+  if (!configured) {
+    localPublishStatus(currentProfile, { text, color: selectedStatusColor });
+  } else {
+    await fb.addDoc(fb.collection(db, 'statuses'), {
+      authorId: currentUser.uid,
+      authorName: currentProfile.name,
+      color: selectedStatusColor,
+      text,
+      seenBy: [currentUser.uid],
+      createdAt: fb.serverTimestamp(),
+      expiresAt: Date.now() + 24 * 60 * 60 * 1000
+    });
+  }
   $('statusModal').classList.add('hidden');
   $('statusTextInput').value = '';
   showToast('تم نشر الحالة');
 });
 
-// Calls (logged in Firestore + ringing overlay)
+// Calls
 function renderCalls() {
+  if (!currentUser) return;
   const el = $('callsList');
   if (!calls.length) {
     el.innerHTML = `<div class="empty-hint">مفيش مكالمات مسجّلة لسه.</div>`;
@@ -1117,7 +1406,7 @@ function renderCalls() {
   }
   el.innerHTML = calls.map((c) => `
     <div class="chat-item" style="cursor:default;">
-      <div class="avatar avatar-md" style="background:${pickColor(c.name || '')}">${initials(c.name)}</div>
+      <div class="avatar avatar-md" style="background:${pickColor(c.name || '')}">${escapeHtml(initials(c.name))}</div>
       <div class="chat-meta">
         <div class="chat-name">${escapeHtml(c.name || 'مكالمة')}</div>
         <div class="chat-preview">${c.callerId === currentUser.uid ? '↗ صادرة' : '↙ واردة'} • ${c.kind === 'video' ? 'فيديو' : 'صوتية'} • ${fmtTime(c.createdAt)}</div>
@@ -1130,15 +1419,26 @@ async function startCall(kind) {
   const chat = chats.find((c) => c.id === activeChatId);
   if (!chat) return;
   const disp = chatDisplay(chat);
-  await addDoc(collection(db, 'calls'), {
+
+  const record = {
     chatId: chat.id,
     name: disp.name,
     kind,
     callerId: currentUser.uid,
-    members: chat.members || [currentUser.uid],
-    createdAt: serverTimestamp()
-  }).catch(() => {});
+    members: chat.members || [currentUser.uid]
+  };
+  if (!configured) {
+    localAddCall(record);
+  } else {
+    await fb.addDoc(fb.collection(db, 'calls'), {
+      ...record,
+      createdAt: fb.serverTimestamp()
+    }).catch(() => {});
+  }
 
+  isCallMuted = false;
+  $('muteCallBtn').classList.remove('muted');
+  $('muteCallBtn').textContent = '🎙';
   $('callKindLabel').textContent = kind === 'video' ? 'مكالمة فيديو (تجريبية)' : 'مكالمة صوتية (تجريبية)';
   $('callName').textContent = disp.name;
   $('callAvatar').textContent = initials(disp.name);
@@ -1153,6 +1453,53 @@ async function startCall(kind) {
     $('callTimer').textContent = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
   }, 1000);
 }
+
+$('muteCallBtn').addEventListener('click', () => {
+  isCallMuted = !isCallMuted;
+  $('muteCallBtn').classList.toggle('muted', isCallMuted);
+  $('muteCallBtn').textContent = isCallMuted ? '🔇' : '🎙';
+});
+
+// Firebase Setup Modal
+function openFirebaseModal() {
+  const fromFile = isConfigFromFile();
+  const savedLocal = getSavedLocalFirebaseConfig();
+  const statusEl = $('firebaseModalStatus');
+  if (fromFile) {
+    statusEl.innerHTML = '✅ التطبيق متصل بالفعل عبر ملف <code>firebase-config.js</code>.';
+  } else if (savedLocal) {
+    statusEl.innerHTML = `✅ متصل حالياً بمشروع <strong>${escapeHtml(savedLocal.projectId)}</strong> (محفوظ في هذا المتصفح).`;
+  } else {
+    statusEl.innerHTML = '⚡ أنت حالياً في <strong>الوضع المحلي التجريبي</strong>. الصق إعدادات مشروعك بالأسفل لتفعيل المراسلة الحقيقية عبر الإنترنت بين الأجهزة.';
+  }
+  $('firebaseConfigInput').value = savedLocal ? JSON.stringify(savedLocal, null, 2) : '';
+  $('clearFirebaseConfigBtn').classList.toggle('hidden', !savedLocal || fromFile);
+  $('firebaseConfigErr').classList.add('hidden');
+  $('firebaseModal').classList.remove('hidden');
+}
+
+$('authOpenFirebaseBtn').addEventListener('click', openFirebaseModal);
+$('sidebarModeChip').addEventListener('click', openFirebaseModal);
+$('openFirebaseModalBtn').addEventListener('click', openFirebaseModal);
+
+$('saveFirebaseConfigBtn').addEventListener('click', () => {
+  const raw = $('firebaseConfigInput').value;
+  const parsed = parseFirebaseConfigText(raw);
+  if (!parsed) {
+    $('firebaseConfigErr').textContent = 'تأكد من لصق كائن firebaseConfig صحيح يحتوي على apiKey و projectId.';
+    $('firebaseConfigErr').classList.remove('hidden');
+    return;
+  }
+  saveLocalFirebaseConfig(parsed);
+  showToast('تم حفظ الإعدادات — جاري إعادة التحميل...');
+  setTimeout(() => location.reload(), 450);
+});
+
+$('clearFirebaseConfigBtn').addEventListener('click', () => {
+  clearLocalFirebaseConfig();
+  showToast('تم الرجوع للوضع المحلي التجريبي');
+  setTimeout(() => location.reload(), 350);
+});
 
 // Navigation & UI events
 function switchTab(tab) {
@@ -1180,6 +1527,8 @@ $('backBtn').addEventListener('click', () => $('appShell').classList.remove('mob
 $('voiceCallBtn').addEventListener('click', () => startCall('voice'));
 $('videoCallBtn').addEventListener('click', () => startCall('video'));
 $('endCallBtn').addEventListener('click', () => { clearInterval(callTimer); $('callOverlay').classList.add('hidden'); });
+$('closeImgLightbox').addEventListener('click', () => $('imgLightbox').classList.add('hidden'));
+$('imgLightbox').addEventListener('click', (e) => { if (e.target.id === 'imgLightbox') $('imgLightbox').classList.add('hidden'); });
 $('inChatSearchBtn').addEventListener('click', () => {
   $('inChatSearchBar').classList.toggle('hidden');
   if (!$('inChatSearchBar').classList.contains('hidden')) $('inChatSearchInput').focus();
@@ -1210,7 +1559,7 @@ picker.querySelectorAll('button').forEach((b) => b.addEventListener('click', () 
 }));
 $('emojiBtn').addEventListener('click', (e) => { e.stopPropagation(); picker.classList.toggle('hidden'); });
 document.addEventListener('click', (e) => {
-  if (!picker.classList.contains('hidden') && !picker.contains(e.target) && e.target.id !== 'emojiBtn') {
+  if (!picker.classList.contains('hidden') && !picker.contains(e.target) && e.target.id !== 'emojiBtn' && !e.target.closest?.('#emojiBtn')) {
     picker.classList.add('hidden');
   }
 });
@@ -1227,14 +1576,34 @@ $('msgInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     triggerSendOrMic();
+    requestAnimationFrame(() => {
+      if (!$('msgInput').value.trim()) {
+        $('msgInput').value = '';
+        $('msgInput').style.height = 'auto';
+        updateSendMicIcon();
+      }
+    });
+  }
+});
+$('msgInput').addEventListener('keyup', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !$('msgInput').value.trim()) {
+    $('msgInput').value = '';
+    $('msgInput').style.height = 'auto';
+    updateSendMicIcon();
   }
 });
 $('sendOrMicBtn').addEventListener('click', triggerSendOrMic);
 $('cancelRecordBtn').addEventListener('click', () => stopRecording(false));
 
-// Modals open/close
+// Modals open/close + backdrop click + Escape
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => $(b.dataset.close).classList.add('hidden')));
-$('newChatBtn').addEventListener('click', () => $('newChatModal').classList.remove('hidden'));
+document.querySelectorAll('.modal-backdrop').forEach((bd) => {
+  bd.addEventListener('click', (e) => { if (e.target === bd) bd.classList.add('hidden'); });
+});
+$('newChatBtn').addEventListener('click', () => {
+  $('newChatModal').classList.remove('hidden');
+  setTimeout(() => $('newChatEmail').focus(), 40);
+});
 $('newGroupBtn').addEventListener('click', () => {
   const rerender = (c) => {
     selectedGroupColor = c;
@@ -1253,10 +1622,19 @@ $('addStatusBtn').addEventListener('click', () => {
   renderColorSwatches('statusColorRow', STATUS_COLORS, selectedStatusColor, rerender);
   $('statusModal').classList.remove('hidden');
 });
-$('closeStatusViewer').addEventListener('click', () => { clearInterval(statusTimer); $('statusViewer').classList.add('hidden'); });
+$('closeStatusViewer').addEventListener('click', () => {
+  clearInterval(statusTimer);
+  $('statusViewer').classList.add('hidden');
+  activeStatusId = null;
+});
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeViewOnce();
+  if (e.key !== 'Escape') return;
+  if (!$('voViewer').classList.contains('hidden')) { closeViewOnce(); return; }
+  if (!$('imgLightbox').classList.contains('hidden')) { $('imgLightbox').classList.add('hidden'); return; }
+  if (!$('statusViewer').classList.contains('hidden')) { clearInterval(statusTimer); $('statusViewer').classList.add('hidden'); activeStatusId = null; return; }
+  if (!$('callOverlay').classList.contains('hidden')) { clearInterval(callTimer); $('callOverlay').classList.add('hidden'); return; }
+  document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
 });
 
 // Settings
@@ -1264,9 +1642,13 @@ $('saveProfileBtn').addEventListener('click', async () => {
   const name = $('profileNameInput').value.trim();
   const bio = $('profileBioInput').value.trim();
   if (!name) return;
-  await updateDoc(doc(db, 'users', currentUser.uid), { name, bio });
-  currentProfile.name = name;
-  currentProfile.bio = bio;
+  if (!configured) {
+    currentProfile = localUpdateProfile(currentUser.uid, { name, bio }) || currentProfile;
+  } else {
+    await fb.updateDoc(fb.doc(db, 'users', currentUser.uid), { name, bio });
+    currentProfile.name = name;
+    currentProfile.bio = bio;
+  }
   renderProfileUI();
   showToast('تم حفظ بياناتك ✓');
 });
@@ -1277,8 +1659,18 @@ $('toggleSound').addEventListener('change', (e) => {
 $('themeToggleRail').addEventListener('click', toggleTheme);
 $('themeToggleSettings').addEventListener('click', toggleTheme);
 $('signOutBtn').addEventListener('click', async () => {
+  if (!configured) {
+    cleanupListeners();
+    localSignOut(currentUser?.uid);
+    currentUser = null;
+    currentProfile = null;
+    activeChatId = null;
+    $('appShell').classList.add('hidden');
+    $('authScreen').classList.remove('hidden');
+    return;
+  }
   setPresence(false);
-  await signOut(auth);
+  await fb.signOut(auth);
 });
 
 // Register PWA Service Worker

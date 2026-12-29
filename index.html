@@ -16,17 +16,17 @@
 </head>
 <body>
 
-  <!-- Unconfigured Firebase Notice -->
-  <div id="setupBanner" class="setup-banner hidden">
-    إعدادات Firebase لسه مش متضافة. افتح ملف <code>firebase-config.js</code> والصق بيانات مشروعك من Firebase Console عشان يشتغل التسجيل والمراسلة الفورية.
-  </div>
-
   <!-- AUTH SCREEN -->
   <section id="authScreen" class="auth-screen">
     <div class="auth-card">
       <img src="./icons/icon-192.png" alt="أيقونة شات" class="auth-logo" />
       <h1 class="auth-title">شات</h1>
       <p class="auth-sub">مراسلات فورية، مجموعات، صور، ريكوردات، وعرض لمرة واحدة</p>
+
+      <div id="modeBadge" class="mode-badge hidden">
+        <span>وضع التجربة الفورية (محلي) — يشتغل فوراً بدون إعداد</span>
+        <button id="authOpenFirebaseBtn" type="button" class="mode-badge-link">ربط Firebase</button>
+      </div>
 
       <div class="auth-tabs">
         <button id="authTabLogin" class="auth-tab active" type="button">تسجيل الدخول</button>
@@ -42,11 +42,11 @@
         </label>
         <label class="field">
           البريد الإلكتروني
-          <input id="authEmail" type="email" placeholder="name@example.com" required autocomplete="email" dir="ltr" />
+          <input id="authEmail" class="en-input" type="email" placeholder="name@example.com" required autocomplete="email" dir="ltr" />
         </label>
         <label class="field">
           كلمة المرور
-          <input id="authPassword" type="password" placeholder="6 أحرف على الأقل" required minlength="6" autocomplete="current-password" dir="ltr" />
+          <input id="authPassword" class="pw-input" type="password" placeholder="6 أحرف على الأقل" required minlength="6" autocomplete="current-password" />
         </label>
         <button id="authSubmitBtn" class="btn-primary" type="submit">دخول</button>
       </form>
@@ -58,6 +58,7 @@
         </svg>
         المتابعة باستخدام Google
       </button>
+      <button id="quickDemoBtn" class="btn-soft hidden" type="button">⚡ دخول فوري للتجربة بضغطة واحدة</button>
     </div>
   </section>
 
@@ -97,7 +98,10 @@
           <img src="./icons/icon-192.png" alt="شات" />
           <div style="min-width:0">
             <h1 id="sidebarTitle">شات</h1>
-            <div class="brand-sub" id="sidebarUserEmail">متصل</div>
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <div class="brand-sub" id="sidebarUserEmail">متصل</div>
+              <button id="sidebarModeChip" type="button" class="mode-chip hidden" title="ربط Firebase للمراسلة عبر الإنترنت">تجريبي</button>
+            </div>
           </div>
         </div>
         <div class="header-actions">
@@ -163,6 +167,14 @@
           </label>
           <button id="saveProfileBtn" class="btn-primary">حفظ البيانات</button>
 
+          <button id="openFirebaseModalBtn" class="setting-row" style="width:100%;text-align:right;">
+            <div>
+              <div style="font-weight:700;">الاتصال السحابي (Firebase)</div>
+              <div id="backendModeSub" class="setting-sub">وضع تجريبي محلي — اضغط للربط</div>
+            </div>
+            <span id="backendModeStatus" style="color:var(--amber);font-weight:700;font-size:12px;">محلي</span>
+          </button>
+
           <label class="setting-row">
             <div>
               <div style="font-weight:700;">صوت الإرسال والاستقبال</div>
@@ -198,7 +210,7 @@
           <span>المكالمات</span>
         </button>
         <button data-tab="settings">
-          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2"/></svg>
+          <svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
           <span>الإعدادات</span>
         </button>
       </nav>
@@ -308,8 +320,8 @@
         <button data-close="newChatModal" style="color:var(--muted);">✕</button>
       </div>
       <label class="field">
-        البريد الإلكتروني للصديق (لازم يكون مسجّل في التطبيق)
-        <input id="newChatEmail" type="email" placeholder="friend@example.com" dir="ltr" />
+        <span id="newChatEmailLabel">البريد الإلكتروني للصديق</span>
+        <input id="newChatEmail" class="en-input" type="email" placeholder="friend@example.com" dir="ltr" />
       </label>
       <div class="modal-actions">
         <button id="createChatBtn" class="btn-primary" style="flex:1;">بدء المحادثة</button>
@@ -331,7 +343,7 @@
       </label>
       <label class="field">
         إيميلات الأعضاء (مفصولة بفاصلة)
-        <textarea id="groupEmailsInput" rows="2" placeholder="a@example.com, b@example.com" dir="ltr"></textarea>
+        <textarea id="groupEmailsInput" class="en-input" rows="2" placeholder="a@example.com, b@example.com" dir="ltr"></textarea>
       </label>
       <div class="color-row" id="groupColorRow"></div>
       <div class="modal-actions">
@@ -356,6 +368,44 @@
     </div>
   </div>
 
+  <!-- MODAL: Firebase Setup -->
+  <div id="firebaseModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>ربط مشروع Firebase (مراسلة حقيقية)</h3>
+        <button data-close="firebaseModal" style="color:var(--muted);">✕</button>
+      </div>
+      <div id="firebaseModalStatus" class="fb-status-box"></div>
+      <ol class="fb-steps">
+        <li>أنشئ مشروعاً مجانياً على <a href="https://console.firebase.google.com" target="_blank" rel="noopener">console.firebase.google.com</a> وفعّل <strong>Auth (Email + Google)</strong> و<strong>Firestore</strong> و<strong>Storage</strong>.</li>
+        <li>من <strong>Project Settings → Your apps → Web</strong> انسخ كائن <code>firebaseConfig</code> والصقه بالأسفل.</li>
+        <li>أضف <code>mahmoudeldebawy12-arch.github.io</code> في <strong>Authentication → Authorized domains</strong>.</li>
+      </ol>
+      <div id="firebaseConfigErr" class="auth-error hidden"></div>
+      <label class="field">
+        الصق إعدادات firebaseConfig (JSON أو كود JS)
+        <textarea id="firebaseConfigInput" class="en-input" rows="5" dir="ltr" placeholder='{&#10;  "apiKey": "...",&#10;  "projectId": "...",&#10;  "authDomain": "..."&#10;}'></textarea>
+      </label>
+      <div class="modal-actions">
+        <button id="saveFirebaseConfigBtn" class="btn-primary" style="flex:1;">حفظ والاتصال</button>
+        <button id="clearFirebaseConfigBtn" class="btn-outline hidden" style="width:auto;color:var(--danger);border-color:rgba(239,68,68,0.4);">الوضع المحلي</button>
+      </div>
+      <div class="fb-footnote">لتفعيل الربط لكل المستخدمين تلقائياً، الصق نفس الكائن داخل ملف <code>firebase-config.js</code> في المستودع.</div>
+    </div>
+  </div>
+
+  <!-- OVERLAY: Image Lightbox -->
+  <div id="imgLightbox" class="fullscreen-overlay hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <a id="lightboxDownload" href="#" download="chat-image" class="overlay-pill-btn">تحميل الصورة</a>
+      <button id="closeImgLightbox" class="icon-btn" style="color:#fff;background:rgba(255,255,255,0.14);">✕</button>
+    </div>
+    <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto;">
+      <img id="lightboxImg" src="" alt="صورة" style="max-width:100%;max-height:80vh;border-radius:14px;object-fit:contain;" />
+    </div>
+    <div></div>
+  </div>
+
   <!-- OVERLAY: Status Viewer -->
   <div id="statusViewer" class="fullscreen-overlay hidden">
     <div>
@@ -368,7 +418,10 @@
             <div id="svTime" style="font-size:11px;opacity:0.75;"></div>
           </div>
         </div>
-        <button id="closeStatusViewer" class="icon-btn" style="color:#fff;background:rgba(0,0,0,0.25);">✕</button>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="deleteStatusBtn" class="overlay-pill-btn hidden" style="background:rgba(239,68,68,0.35);">حذف</button>
+          <button id="closeStatusViewer" class="icon-btn" style="color:#fff;background:rgba(0,0,0,0.25);">✕</button>
+        </div>
       </div>
     </div>
     <div id="svBody" style="flex:1;display:flex;align-items:center;justify-content:center;text-align:center;font-size:26px;font-weight:800;line-height:1.6;padding:24px;"></div>
@@ -385,11 +438,11 @@
           <div id="voMeta" style="font-size:11px;opacity:0.72;"></div>
         </div>
       </div>
-      <button id="closeVoViewer" style="padding:7px 14px;border-radius:999px;background:rgba(255,255,255,0.16);color:#fff;font-size:12px;font-weight:700;">إغلاق وحذف</button>
+      <button id="closeVoViewer" class="overlay-pill-btn">إغلاق وحذف</button>
     </div>
     <div id="voBody" style="flex:1;display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto;"></div>
     <div style="text-align:center;font-size:12px;opacity:0.78;background:rgba(255,255,255,0.08);border-radius:999px;padding:8px 16px;margin:0 auto;max-width:420px;">
-      عرض مرة واحدة — بمجرد الإغلاق، سيُحذف المحتوى نهائياً من قاعدة البيانات والتخزين
+      عرض مرة واحدة — بمجرد الإغلاق، سيُحذف المحتوى نهائياً
     </div>
   </div>
 
@@ -406,7 +459,8 @@
       <div id="callAvatar" class="avatar avatar-xl"></div>
     </div>
     <div style="display:flex;gap:18px;align-items:center;">
-      <button id="endCallBtn" style="width:58px;height:58px;border-radius:999px;background:#dc2626;color:#fff;font-size:22px;" title="إنهاء">✕</button>
+      <button id="muteCallBtn" class="call-round-btn" title="كتم الميكروفون">🎙</button>
+      <button id="endCallBtn" class="call-round-btn danger" title="إنهاء">✕</button>
     </div>
   </div>
 
