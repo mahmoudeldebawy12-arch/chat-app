@@ -36,13 +36,26 @@
       <div id="authError" class="auth-error hidden"></div>
 
       <form id="authForm">
+        <div class="method-switch" role="tablist" aria-label="طريقة الدخول">
+          <button id="methodPhoneBtn" class="method-pill active" type="button">رقم الهاتف</button>
+          <button id="methodEmailBtn" class="method-pill" type="button">البريد الإلكتروني</button>
+        </div>
+
         <label id="registerNameField" class="field hidden">
           الاسم الكامل
-          <input id="authName" type="text" placeholder="مثال: محمود بسيوني" autocomplete="name" />
+          <input id="authName" type="text" placeholder="مثال: محمود الدباوي" autocomplete="name" />
         </label>
-        <label class="field">
+        <label id="registerUsernameField" class="field hidden">
+          اسم المستخدم (@username — يظهر بدل الرقم)
+          <input id="authUsername" class="en-input" type="text" placeholder="mahmoud_2026" dir="ltr" autocapitalize="none" spellcheck="false" />
+        </label>
+        <label id="authPhoneField" class="field">
+          رقم الهاتف
+          <input id="authPhone" class="en-input" type="tel" placeholder="+20 100 123 4567" autocomplete="tel" dir="ltr" />
+        </label>
+        <label id="authEmailField" class="field hidden">
           البريد الإلكتروني
-          <input id="authEmail" class="en-input" type="email" placeholder="name@example.com" required autocomplete="email" dir="ltr" />
+          <input id="authEmail" class="en-input" type="email" placeholder="name@example.com" autocomplete="email" dir="ltr" />
         </label>
         <label class="field">
           كلمة المرور
@@ -50,6 +63,10 @@
         </label>
         <button id="authSubmitBtn" class="btn-primary" type="submit">دخول</button>
       </form>
+
+      <div id="phoneAuthHint" class="mini-hint hidden">
+        لتسجيل الدخول الحقيقي برسالة SMS على Firebase، فعّل Phone Auth أو ادخل بـ Google ثم اربط رقمك من الإعدادات.
+      </div>
 
       <div class="divider">أو</div>
       <button id="googleSignInBtn" class="btn-outline" type="button">
@@ -99,13 +116,13 @@
           <div style="min-width:0">
             <h1 id="sidebarTitle">شات</h1>
             <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-              <div class="brand-sub" id="sidebarUserEmail">متصل</div>
+              <div class="brand-sub" id="sidebarUserEmail" dir="auto">متصل</div>
               <button id="sidebarModeChip" type="button" class="mode-chip hidden" title="ربط Firebase للمراسلة عبر الإنترنت">تجريبي</button>
             </div>
           </div>
         </div>
         <div class="header-actions">
-          <button id="newChatBtn" class="icon-btn" title="محادثة جديدة بالبريد الإلكتروني">
+          <button id="newChatBtn" class="icon-btn" title="محادثة جديدة (هاتف / @username / بريد)">
             <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/></svg>
           </button>
           <button id="newGroupBtn" class="icon-btn" title="مجموعة جديدة">
@@ -154,12 +171,35 @@
       <div id="tabSettings" class="tab-body scroll hidden">
         <div class="settings-box">
           <div class="profile-head">
-            <div id="settingsAvatar" class="avatar avatar-lg"></div>
+            <div class="avatar-upload-wrap">
+              <div id="settingsAvatar" class="avatar avatar-lg"></div>
+              <label class="avatar-cam-btn" title="تغيير صورة البروفايل">
+                <input id="profilePhotoInput" type="file" accept="image/*" class="hidden" />
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 8a2 2 0 012-2h2l1.5-2h7L17 6h2a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V8z"/><circle cx="12" cy="13" r="3.5"/></svg>
+              </label>
+            </div>
+            <div class="photo-actions">
+              <label class="mini-link-btn" for="profilePhotoInput">تغيير الصورة</label>
+              <button id="removePhotoBtn" type="button" class="mini-link-btn danger hidden">حذف الصورة</button>
+            </div>
             <div id="settingsEmail" class="uid-pill"></div>
+            <div id="settingsPrivacyPreview" class="privacy-preview-line"></div>
           </div>
+
           <label class="field">
             الاسم الظاهر للآخرين
             <input id="profileNameInput" type="text" />
+          </label>
+          <label class="field">
+            اسم المستخدم (@username — بديل الخصوصية للرقم)
+            <div class="prefix-input-wrap">
+              <span class="prefix-at">@</span>
+              <input id="profileUsernameInput" class="en-input" type="text" placeholder="mahmoud_2026" dir="ltr" autocapitalize="none" spellcheck="false" />
+            </div>
+          </label>
+          <label class="field">
+            رقم الهاتف
+            <input id="profilePhoneInput" class="en-input" type="tel" placeholder="+20 100 123 4567" dir="ltr" />
           </label>
           <label class="field">
             الحالة / النبذة
@@ -167,6 +207,90 @@
           </label>
           <button id="saveProfileBtn" class="btn-primary">حفظ البيانات</button>
 
+          <div class="settings-section-title">الخصوصية والنشاط</div>
+          <div class="privacy-card">
+            <label class="setting-row flat">
+              <div>
+                <div style="font-weight:700;">حالة النشاط (متصل الآن)</div>
+                <div class="setting-sub">إيقافه يخفي اتصالك ونشاطك عن الآخرين</div>
+              </div>
+              <input id="toggleActivityStatus" type="checkbox" checked />
+            </label>
+
+            <div class="setting-row flat select-row">
+              <div>
+                <div style="font-weight:700;">آخر ظهور ومتصل الآن</div>
+                <div class="setting-sub">مين يشوف وقت ظهورك؟</div>
+              </div>
+              <select id="privacyLastSeen" class="privacy-select">
+                <option value="everyone">الكل</option>
+                <option value="contacts">جهات اتصالي</option>
+                <option value="nobody">لا أحد</option>
+              </select>
+            </div>
+
+            <div class="setting-row flat select-row">
+              <div>
+                <div style="font-weight:700;">صورة البروفايل</div>
+                <div class="setting-sub">مين يشوف صورتك الشخصية؟</div>
+              </div>
+              <select id="privacyPhoto" class="privacy-select">
+                <option value="everyone">الكل</option>
+                <option value="contacts">جهات اتصالي</option>
+                <option value="nobody">لا أحد</option>
+              </select>
+            </div>
+
+            <div class="setting-row flat select-row">
+              <div>
+                <div style="font-weight:700;">رقم الهاتف</div>
+                <div class="setting-sub">إخفاؤه يظهر @username بدلاً منه</div>
+              </div>
+              <select id="privacyPhone" class="privacy-select">
+                <option value="everyone">الكل</option>
+                <option value="contacts">جهات اتصالي</option>
+                <option value="nobody">لا أحد (مخفي)</option>
+              </select>
+            </div>
+
+            <div class="setting-row flat select-row">
+              <div>
+                <div style="font-weight:700;">الحالة / النبذة</div>
+                <div class="setting-sub">مين يشوف نبذتك؟</div>
+              </div>
+              <select id="privacyBio" class="privacy-select">
+                <option value="everyone">الكل</option>
+                <option value="contacts">جهات اتصالي</option>
+                <option value="nobody">لا أحد</option>
+              </select>
+            </div>
+
+            <label class="setting-row flat">
+              <div>
+                <div style="font-weight:700;">مؤشرات قراءة الرسائل (✓✓)</div>
+                <div class="setting-sub">إلغاؤها يمنع ظهور علامة القراءة الزرقاء</div>
+              </div>
+              <input id="toggleReadReceipts" type="checkbox" checked />
+            </label>
+
+            <label class="setting-row flat">
+              <div>
+                <div style="font-weight:700;">مؤشر الكتابة (يكتب الآن...)</div>
+                <div class="setting-sub">إظهار أثناء كتابة رسالتك</div>
+              </div>
+              <input id="toggleShowTyping" type="checkbox" checked />
+            </label>
+
+            <label class="setting-row flat">
+              <div>
+                <div style="font-weight:700;">البحث عني برقم الهاتف</div>
+                <div class="setting-sub">إلغاؤه يسمح بالإضافة عبر @username فقط</div>
+              </div>
+              <input id="toggleFindByPhone" type="checkbox" checked />
+            </label>
+          </div>
+
+          <div class="settings-section-title">التطبيق والاتصال</div>
           <button id="openFirebaseModalBtn" class="setting-row" style="width:100%;text-align:right;">
             <div>
               <div style="font-weight:700;">الاتصال السحابي (Firebase)</div>
@@ -230,11 +354,13 @@
             <button id="backBtn" class="icon-btn mob-back" title="رجوع">
               <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
             </button>
-            <div id="activeAvatar" class="avatar avatar-md"></div>
-            <div style="min-width:0">
-              <div id="activeName" class="chat-header-name"></div>
-              <div id="activeStatus" class="chat-header-status"></div>
-            </div>
+            <button id="openPeerInfoBtn" class="peer-header-btn" type="button" title="عرض بيانات جهة الاتصال والخصوصية">
+              <div id="activeAvatar" class="avatar avatar-md"></div>
+              <div style="min-width:0;text-align:right;">
+                <div id="activeName" class="chat-header-name"></div>
+                <div id="activeStatus" class="chat-header-status"></div>
+              </div>
+            </button>
           </div>
           <div class="header-actions">
             <button id="videoCallBtn" class="icon-btn" title="مكالمة فيديو">
@@ -320,9 +446,10 @@
         <button data-close="newChatModal" style="color:var(--muted);">✕</button>
       </div>
       <label class="field">
-        <span id="newChatEmailLabel">البريد الإلكتروني للصديق</span>
-        <input id="newChatEmail" class="en-input" type="email" placeholder="friend@example.com" dir="ltr" />
+        <span id="newChatEmailLabel">رقم الهاتف أو @username أو البريد الإلكتروني</span>
+        <input id="newChatEmail" class="en-input" type="text" placeholder="+201001234567 أو @ahmed_ali أو email" dir="ltr" autocapitalize="none" spellcheck="false" />
       </label>
+      <div class="mini-hint" style="margin-top:-4px;margin-bottom:8px;">مثال في التجربة: <code>@ahmed_ali</code> أو <code>@sara_ux</code> أو <code>01012345678</code></div>
       <div class="modal-actions">
         <button id="createChatBtn" class="btn-primary" style="flex:1;">بدء المحادثة</button>
         <button data-close="newChatModal" class="btn-outline" style="width:auto;">إلغاء</button>
@@ -342,13 +469,32 @@
         <input id="groupNameInput" type="text" placeholder="مثال: شباب الهندسة" />
       </label>
       <label class="field">
-        إيميلات الأعضاء (مفصولة بفاصلة)
-        <textarea id="groupEmailsInput" class="en-input" rows="2" placeholder="a@example.com, b@example.com" dir="ltr"></textarea>
+        الأعضاء (أرقام هواتف أو @username أو إيميلات مفصولة بفاصلة)
+        <textarea id="groupEmailsInput" class="en-input" rows="2" placeholder="@ahmed_ali, 01012345678, a@example.com" dir="ltr"></textarea>
       </label>
       <div class="color-row" id="groupColorRow"></div>
       <div class="modal-actions">
         <button id="createGroupBtn" class="btn-primary" style="flex:1;">إنشاء المجموعة</button>
         <button data-close="newGroupModal" class="btn-outline" style="width:auto;">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Contact / Peer Info (respects Privacy Settings) -->
+  <div id="profileInfoModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="piTitle">بيانات الحساب</h3>
+        <button data-close="profileInfoModal" style="color:var(--muted);">✕</button>
+      </div>
+      <div class="profile-head" style="border-bottom:none;padding-bottom:6px;">
+        <div id="piAvatar" class="avatar avatar-xl"></div>
+        <div id="piName" style="font-size:18px;font-weight:800;margin-top:4px;"></div>
+        <div id="piStatus" style="font-size:12px;color:var(--primary);font-weight:600;"></div>
+      </div>
+      <div id="piDetails" class="pi-details"></div>
+      <div class="modal-actions">
+        <button data-close="profileInfoModal" class="btn-outline">إغلاق</button>
       </div>
     </div>
   </div>

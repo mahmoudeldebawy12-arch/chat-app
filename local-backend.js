@@ -10,33 +10,70 @@ const CHANNEL_NAME = 'chat_app_local_sync_v1';
 
 const AVATAR_COLORS = ['#0f5c45', '#1d4ed8', '#b45309', '#be185d', '#0f766e', '#4338ca', '#475569'];
 
+export const DEFAULT_PRIVACY = {
+  activityStatus: true,
+  lastSeen: 'everyone',
+  photo: 'everyone',
+  phone: 'contacts',
+  bio: 'everyone',
+  readReceipts: true,
+  showTyping: true,
+  findByPhone: true
+};
+
+export function normalizePhone(raw = '') {
+  const digits = String(raw || '').replace(/[^\d+]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('+')) return digits;
+  // Common Egyptian local mobile format 01XXXXXXXXX -> +201XXXXXXXXX
+  if (/^01[0125]\d{8}$/.test(digits)) return '+2' + digits;
+  if (/^201[0125]\d{8}$/.test(digits)) return '+' + digits;
+  return digits.startsWith('00') ? '+' + digits.slice(2) : digits;
+}
+
+export function normalizeUsername(raw = '') {
+  return String(raw || '').trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9._]/g, '').slice(0, 28);
+}
+
 const DEMO_CONTACTS = {
   demo_ahmed: {
     uid: 'demo_ahmed',
     name: 'أحمد علي',
+    username: 'ahmed_ali',
+    phone: '+201012345678',
     email: 'ahmed@example.com',
+    photoUrl: '',
     bio: 'مطور ويب — متاح دايماً ☕',
     color: '#1d4ed8',
     online: true,
-    lastSeen: Date.now()
+    lastSeen: Date.now(),
+    privacy: { ...DEFAULT_PRIVACY, phone: 'everyone' }
   },
   demo_sara: {
     uid: 'demo_sara',
     name: 'سارة محمد',
+    username: 'sara_ux',
+    phone: '+201122334455',
     email: 'sara@example.com',
+    photoUrl: '',
     bio: 'تصميم واجهات وتجربة مستخدم ✨',
     color: '#be185d',
     online: true,
-    lastSeen: Date.now() - 4 * 60 * 1000
+    lastSeen: Date.now() - 4 * 60 * 1000,
+    privacy: { ...DEFAULT_PRIVACY, phone: 'nobody', bio: 'contacts' }
   },
   demo_kareem: {
     uid: 'demo_kareem',
     name: 'كريم حسن',
+    username: 'kareem_dev',
+    phone: '+201234567890',
     email: 'kareem@example.com',
+    photoUrl: '',
     bio: 'قهوة وشغل وكود 🚀',
     color: '#b45309',
     online: false,
-    lastSeen: Date.now() - 42 * 60 * 1000
+    lastSeen: Date.now() - 42 * 60 * 1000,
+    privacy: { ...DEFAULT_PRIVACY, activityStatus: false, lastSeen: 'nobody', phone: 'nobody' }
   }
 };
 
@@ -85,8 +122,22 @@ function loadState() {
     const raw = localStorage.getItem(STATE_KEY);
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw);
+    const mergedUsers = { ...(parsed.users || {}) };
+    Object.entries(DEMO_CONTACTS).forEach(([k, demo]) => {
+      mergedUsers[k] = {
+        ...demo,
+        ...(mergedUsers[k] || {}),
+        username: mergedUsers[k]?.username || demo.username,
+        phone: mergedUsers[k]?.phone || demo.phone,
+        privacy: { ...demo.privacy, ...(mergedUsers[k]?.privacy || {}) }
+      };
+    });
+    Object.keys(mergedUsers).forEach((k) => {
+      if (!mergedUsers[k].privacy) mergedUsers[k].privacy = { ...DEFAULT_PRIVACY };
+      else mergedUsers[k].privacy = { ...DEFAULT_PRIVACY, ...mergedUsers[k].privacy };
+    });
     return {
-      users: { ...DEMO_CONTACTS, ...(parsed.users || {}) },
+      users: mergedUsers,
       chats: parsed.chats || {},
       messages: parsed.messages || {},
       statuses: Array.isArray(parsed.statuses) ? parsed.statuses : [],
@@ -368,29 +419,49 @@ function ensureDemoSeed(user) {
   state.seededFor[user.uid] = true;
 }
 
-export function localLoginOrRegister({ mode = 'login', email, name, isGoogle = false }) {
-  const cleanEmail = (email || (isGoogle ? 'mahmoud.demo@gmail.com' : 'guest@chat.local')).trim().toLowerCase();
-  let existing = Object.values(state.users).find((u) => u.email === cleanEmail && !u.uid.startsWith('demo_'));
+export function localLoginOrRegister({ mode = 'login', email, phone, username, name, isGoogle = false }) {
+  const cleanPhone = normalizePhone(phone || '');
+  const cleanUser = normalizeUsername(username || '');
+  const cleanEmail = (email || (isGoogle ? 'mahmoud.demo@gmail.com' : cleanPhone ? `${cleanPhone.replace(/\+/g, '')}@phone.local` : 'guest@chat.local')).trim().toLowerCase();
+
+  let existing = Object.values(state.users).find((u) => {
+    if (u.uid.startsWith('demo_')) return false;
+    if (cleanPhone && normalizePhone(u.phone || '') === cleanPhone) return true;
+    if (email && u.email === cleanEmail) return true;
+    if (isGoogle && u.email === cleanEmail) return true;
+    return false;
+  });
 
   if (!existing) {
-    const uid = `local_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 28)}`;
+    const seed = cleanPhone ? `p_${cleanPhone.replace(/\+/g, '')}` : cleanEmail.replace(/[^a-z0-9]/g, '_');
+    const uid = `local_${seed.slice(0, 28)}`;
+    const defaultUser = cleanUser || (cleanPhone ? `user_${cleanPhone.slice(-4)}` : cleanEmail.split('@')[0].replace(/[^a-z0-9._]/g, '_') || 'user');
     const displayName = (name && name.trim())
-      || (isGoogle ? 'محمود الدباوي' : cleanEmail.split('@')[0] || 'مستخدم');
+      || (isGoogle ? 'محمود الدباوي' : cleanPhone ? `مستخدم ${cleanPhone.slice(-4)}` : cleanEmail.split('@')[0] || 'مستخدم');
     existing = {
       uid,
       name: displayName,
+      username: defaultUser,
+      phone: cleanPhone,
       email: cleanEmail,
+      photoUrl: '',
       bio: 'مرحباً! أنا أستخدم تطبيق شات.',
       color: pickColor(uid),
       online: true,
       lastSeen: Date.now(),
+      privacy: { ...DEFAULT_PRIVACY },
       isLocal: true
     };
     state.users[uid] = existing;
   } else {
     existing.online = true;
     existing.lastSeen = Date.now();
-    if (mode === 'register' && name && name.trim()) existing.name = name.trim();
+    existing.privacy = { ...DEFAULT_PRIVACY, ...(existing.privacy || {}) };
+    if (mode === 'register') {
+      if (name && name.trim()) existing.name = name.trim();
+      if (cleanPhone) existing.phone = cleanPhone;
+      if (cleanUser) existing.username = cleanUser;
+    }
   }
 
   ensureDemoSeed(existing);
@@ -408,16 +479,41 @@ export function localSignOut(uid) {
   persistState();
 }
 
-export function localUpdateProfile(uid, { name, bio }) {
-  if (!state.users[uid]) return null;
-  state.users[uid] = { ...state.users[uid], name, bio };
+export function localUpdateProfile(uid, updates = {}) {
+  const user = state.users[uid];
+  if (!user) return null;
+
+  const next = { ...user };
+  if (updates.name !== undefined) next.name = String(updates.name).trim() || user.name;
+  if (updates.bio !== undefined) next.bio = String(updates.bio).trim();
+  if (updates.phone !== undefined) next.phone = normalizePhone(updates.phone);
+  if (updates.photoUrl !== undefined) next.photoUrl = updates.photoUrl;
+  if (updates.username !== undefined) {
+    const cleanU = normalizeUsername(updates.username);
+    if (cleanU) {
+      const taken = Object.values(state.users).find((u) => u.uid !== uid && normalizeUsername(u.username || '') === cleanU);
+      if (taken) throw new Error(`اسم المستخدم @${cleanU} مستخدم بالفعل — اختار اسماً آخر`);
+    }
+    next.username = cleanU;
+  }
+  if (updates.privacy !== undefined) {
+    next.privacy = { ...DEFAULT_PRIVACY, ...(user.privacy || {}), ...updates.privacy };
+  }
+
+  state.users[uid] = next;
   Object.values(state.chats).forEach((c) => {
     if (c.memberProfiles?.[uid]) {
-      c.memberProfiles[uid] = { ...c.memberProfiles[uid], name };
+      c.memberProfiles[uid] = {
+        ...c.memberProfiles[uid],
+        name: next.name,
+        username: next.username || '',
+        photoUrl: next.photoUrl || '',
+        phone: next.phone || ''
+      };
     }
   });
   persistState();
-  return state.users[uid];
+  return next;
 }
 
 export function localGetChats(uid) {
@@ -450,21 +546,26 @@ export function localGetPeer(peerId) {
 export function localMarkChatRead(chatId, uid) {
   const chat = state.chats[chatId];
   if (!chat) return;
+  const user = state.users[uid];
+  const allowReceipts = user?.privacy?.readReceipts !== false;
+
   let changed = false;
   if (chat.unread && chat.unread[uid]) {
     chat.unread[uid] = 0;
     changed = true;
   }
-  const msgs = state.messages[chatId] || [];
-  msgs.forEach((m) => {
-    if (m.senderId !== uid && !(m.seenBy || []).includes(uid)) {
-      m.seenBy = [...(m.seenBy || []), uid];
+  if (allowReceipts) {
+    const msgs = state.messages[chatId] || [];
+    msgs.forEach((m) => {
+      if (m.senderId !== uid && !(m.seenBy || []).includes(uid)) {
+        m.seenBy = [...(m.seenBy || []), uid];
+        changed = true;
+      }
+    });
+    if (msgs.length && msgs[msgs.length - 1].senderId !== uid && !chat.lastMessageRead) {
+      chat.lastMessageRead = true;
       changed = true;
     }
-  });
-  if (msgs.length && msgs[msgs.length - 1].senderId !== uid && !chat.lastMessageRead) {
-    chat.lastMessageRead = true;
-    changed = true;
   }
   if (changed) persistState();
 }
@@ -472,9 +573,12 @@ export function localMarkChatRead(chatId, uid) {
 export function localSetTyping(chatId, uid, isTyping) {
   const chat = state.chats[chatId];
   if (!chat) return;
+  const user = state.users[uid];
+  const allowTyping = user?.privacy?.activityStatus !== false && user?.privacy?.showTyping !== false;
+  const effective = allowTyping ? Boolean(isTyping) : false;
   chat.typing = chat.typing || {};
-  if (Boolean(chat.typing[uid]) === Boolean(isTyping)) return;
-  chat.typing[uid] = Boolean(isTyping);
+  if (Boolean(chat.typing[uid]) === effective) return;
+  chat.typing[uid] = effective;
   persistState();
 }
 
@@ -608,19 +712,62 @@ export function localCloseViewOnce(chatId, msgId, uid) {
   persistState();
 }
 
-export function localCreateChat(currentProfile, emailRaw) {
-  const email = emailRaw.trim().toLowerCase();
-  let peer = Object.values(state.users).find((u) => u.email === email);
+export function localFindPeer(rawInput = '') {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  const isUserHandle = raw.startsWith('@');
+  const normUser = normalizeUsername(raw);
+  const normPhone = normalizePhone(raw);
+  const looksLikePhone = !lower.includes('@') && /^\+?[\d\s\-()]{7,}$/.test(raw);
+
+  // Match username first if prefixed with @ or exact handle
+  if (isUserHandle || (!lower.includes('@') && !looksLikePhone)) {
+    const byUser = Object.values(state.users).find((u) => normalizeUsername(u.username || '') === normUser);
+    if (byUser) return byUser;
+  }
+
+  // Match phone number (respect findByPhone privacy setting!)
+  if (looksLikePhone && normPhone) {
+    const byPhone = Object.values(state.users).find((u) => normalizePhone(u.phone || '') === normPhone);
+    if (byPhone) {
+      if (byPhone.privacy?.findByPhone === false) {
+        throw new Error('المستخدم ده مانع البحث عن حسابه برقم الهاتف — جرّب اسم المستخدم (@username)');
+      }
+      return byPhone;
+    }
+  }
+
+  // Match email
+  if (lower.includes('@')) {
+    return Object.values(state.users).find((u) => (u.email || '').toLowerCase() === lower) || null;
+  }
+
+  return null;
+}
+
+export function localCreateChat(currentProfile, identifierRaw) {
+  const raw = String(identifierRaw || '').trim();
+  let peer = localFindPeer(raw);
   if (!peer) {
-    const peerUid = `local_${email.replace(/[^a-z0-9]/g, '_').slice(0, 28)}`;
+    const lower = raw.toLowerCase();
+    const looksLikePhone = !lower.includes('@') && /^\+?[\d\s\-()]{7,}$/.test(raw);
+    const normPhone = looksLikePhone ? normalizePhone(raw) : '';
+    const normUser = (!lower.includes('@') && !looksLikePhone) ? normalizeUsername(raw) : '';
+    const seed = normPhone ? `p_${normPhone.replace(/\+/g, '')}` : normUser ? `u_${normUser}` : lower.replace(/[^a-z0-9]/g, '_');
+    const peerUid = `local_${seed.slice(0, 28)}`;
     peer = {
       uid: peerUid,
-      name: email.split('@')[0] || 'مستخدم',
-      email,
+      name: normUser ? `@${normUser}` : normPhone ? normPhone : (lower.split('@')[0] || 'مستخدم'),
+      username: normUser || `user_${seed.slice(-4)}`,
+      phone: normPhone,
+      email: lower.includes('@') ? lower : '',
+      photoUrl: '',
       bio: 'مستخدم محلي',
       color: pickColor(peerUid),
       online: true,
-      lastSeen: Date.now()
+      lastSeen: Date.now(),
+      privacy: { ...DEFAULT_PRIVACY }
     };
     state.users[peerUid] = peer;
   }
@@ -632,8 +779,22 @@ export function localCreateChat(currentProfile, emailRaw) {
       isDemo: Boolean(peer.uid.startsWith('demo_')),
       members: [currentProfile.uid, peer.uid],
       memberProfiles: {
-        [currentProfile.uid]: { name: currentProfile.name, email: currentProfile.email, color: currentProfile.color },
-        [peer.uid]: { name: peer.name, email: peer.email, color: peer.color || pickColor(peer.uid) }
+        [currentProfile.uid]: {
+          name: currentProfile.name,
+          username: currentProfile.username || '',
+          phone: currentProfile.phone || '',
+          email: currentProfile.email || '',
+          photoUrl: currentProfile.photoUrl || '',
+          color: currentProfile.color
+        },
+        [peer.uid]: {
+          name: peer.name,
+          username: peer.username || '',
+          phone: peer.phone || '',
+          email: peer.email || '',
+          photoUrl: peer.photoUrl || '',
+          color: peer.color || pickColor(peer.uid)
+        }
       },
       unread: { [currentProfile.uid]: 0, [peer.uid]: 0 },
       typing: {},
@@ -650,29 +811,54 @@ export function localCreateChat(currentProfile, emailRaw) {
 export function localCreateGroup(currentProfile, { name, emails, color }) {
   const members = [currentProfile.uid];
   const memberProfiles = {
-    [currentProfile.uid]: { name: currentProfile.name, email: currentProfile.email, color: currentProfile.color }
+    [currentProfile.uid]: {
+      name: currentProfile.name,
+      username: currentProfile.username || '',
+      phone: currentProfile.phone || '',
+      email: currentProfile.email || '',
+      photoUrl: currentProfile.photoUrl || '',
+      color: currentProfile.color
+    }
   };
   const unread = { [currentProfile.uid]: 0 };
 
-  emails.forEach((em) => {
-    const clean = em.trim().toLowerCase();
-    if (!clean || clean === currentProfile.email) return;
-    let peer = Object.values(state.users).find((u) => u.email === clean);
+  emails.forEach((rawItem) => {
+    const clean = String(rawItem || '').trim();
+    if (!clean) return;
+    let peer = null;
+    try { peer = localFindPeer(clean); } catch { return; }
     if (!peer) {
-      const peerUid = `local_${clean.replace(/[^a-z0-9]/g, '_').slice(0, 28)}`;
+      const lower = clean.toLowerCase();
+      const looksLikePhone = !lower.includes('@') && /^\+?[\d\s\-()]{7,}$/.test(clean);
+      const normPhone = looksLikePhone ? normalizePhone(clean) : '';
+      const normUser = (!lower.includes('@') && !looksLikePhone) ? normalizeUsername(clean) : '';
+      const seed = normPhone ? `p_${normPhone.replace(/\+/g, '')}` : normUser ? `u_${normUser}` : lower.replace(/[^a-z0-9]/g, '_');
+      const peerUid = `local_${seed.slice(0, 28)}`;
       peer = {
         uid: peerUid,
-        name: clean.split('@')[0],
-        email: clean,
+        name: normUser ? `@${normUser}` : normPhone ? normPhone : lower.split('@')[0],
+        username: normUser,
+        phone: normPhone,
+        email: lower.includes('@') ? lower : '',
+        photoUrl: '',
         color: pickColor(peerUid),
         online: false,
-        lastSeen: Date.now()
+        lastSeen: Date.now(),
+        privacy: { ...DEFAULT_PRIVACY }
       };
       state.users[peerUid] = peer;
     }
+    if (peer.uid === currentProfile.uid) return;
     if (!members.includes(peer.uid)) {
       members.push(peer.uid);
-      memberProfiles[peer.uid] = { name: peer.name, email: peer.email, color: peer.color || pickColor(peer.uid) };
+      memberProfiles[peer.uid] = {
+        name: peer.name,
+        username: peer.username || '',
+        phone: peer.phone || '',
+        email: peer.email || '',
+        photoUrl: peer.photoUrl || '',
+        color: peer.color || pickColor(peer.uid)
+      };
       unread[peer.uid] = 0;
     }
   });

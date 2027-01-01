@@ -8,6 +8,9 @@ import {
   clearLocalFirebaseConfig
 } from './firebase-config.js';
 import {
+  DEFAULT_PRIVACY,
+  normalizePhone,
+  normalizeUsername,
   subscribeLocal,
   getLocalSession,
   localLoginOrRegister,
@@ -223,10 +226,53 @@ function updateBackendModeUI() {
     ? 'وضع تجريبي محلي — اضغط للربط بـ Firebase'
     : `متصل بمشروع ${getActiveFirebaseConfig().projectId}`;
   $('newChatEmailLabel').textContent = local
-    ? 'البريد الإلكتروني للصديق (أي بريد يعمل في الوضع المحلي)'
-    : 'البريد الإلكتروني للصديق (لازم يكون مسجّل في التطبيق)';
+    ? 'رقم الهاتف أو @username أو البريد الإلكتروني'
+    : 'رقم الهاتف أو @username أو البريد (لازم يكون مسجّل في التطبيق)';
 }
 updateBackendModeUI();
+
+// Privacy & avatar helpers
+function getPrivacy(profile) {
+  return { ...DEFAULT_PRIVACY, ...(profile?.privacy || {}) };
+}
+
+function canSeeField(ownerProfile, field, isContact = true) {
+  if (!ownerProfile) return false;
+  if (currentUser && ownerProfile.uid === currentUser.uid) return true;
+  const p = getPrivacy(ownerProfile);
+  if (field === 'lastSeen' && p.activityStatus === false) return false;
+  const level = p[field] || 'everyone';
+  if (level === 'everyone') return true;
+  if (level === 'contacts') return Boolean(isContact);
+  return false;
+}
+
+function avatarInnerHtml(name, photoUrl, allowPhoto = true, extraHtml = '') {
+  if (allowPhoto && photoUrl) {
+    return `<img class="avatar-img" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(name || '')}" />${extraHtml}`;
+  }
+  return `${escapeHtml(initials(name))}${extraHtml}`;
+}
+
+function renderAvatarEl(el, name, photoUrl, color, allowPhoto = true, extraHtml = '') {
+  if (!el) return;
+  el.style.background = color || '#00a884';
+  el.innerHTML = avatarInnerHtml(name, photoUrl, allowPhoto, extraHtml);
+}
+
+function presenceSummaryText(profile, isContact = true) {
+  if (!profile) return '';
+  if (!canSeeField(profile, 'lastSeen', isContact)) return '';
+  if (profile.online) return 'متصل الآن';
+  if (profile.lastSeen) return `آخر ظهور ${fmtDateLabel(profile.lastSeen)} ${fmtTime(profile.lastSeen)}`;
+  return '';
+}
+
+function privacyLabelAr(val) {
+  if (val === 'nobody') return 'لا أحد';
+  if (val === 'contacts') return 'جهات اتصالي';
+  return 'الكل';
+}
 
 function authErrorAr(err) {
   const code = err?.code || '';
@@ -338,11 +384,26 @@ if (configured) {
 }
 
 // Auth UI events
+let loginMethod = 'phone';
+function updateAuthMethodUI() {
+  const isPhone = loginMethod === 'phone';
+  $('methodPhoneBtn').classList.toggle('active', isPhone);
+  $('methodEmailBtn').classList.toggle('active', !isPhone);
+  $('authPhoneField').classList.toggle('hidden', !isPhone);
+  $('authEmailField').classList.toggle('hidden', isPhone);
+  $('phoneAuthHint').classList.toggle('hidden', !(isPhone && configured));
+  $('authError').classList.add('hidden');
+}
+$('methodPhoneBtn').addEventListener('click', () => { loginMethod = 'phone'; updateAuthMethodUI(); });
+$('methodEmailBtn').addEventListener('click', () => { loginMethod = 'email'; updateAuthMethodUI(); });
+updateAuthMethodUI();
+
 $('authTabLogin').addEventListener('click', () => {
   authMode = 'login';
   $('authTabLogin').classList.add('active');
   $('authTabRegister').classList.remove('active');
   $('registerNameField').classList.add('hidden');
+  $('registerUsernameField').classList.add('hidden');
   $('authSubmitBtn').textContent = 'دخول';
   $('authError').classList.add('hidden');
 });
@@ -351,37 +412,63 @@ $('authTabRegister').addEventListener('click', () => {
   $('authTabRegister').classList.add('active');
   $('authTabLogin').classList.remove('active');
   $('registerNameField').classList.remove('hidden');
+  $('registerUsernameField').classList.remove('hidden');
   $('authSubmitBtn').textContent = 'إنشاء حساب';
   $('authError').classList.add('hidden');
 });
 
 $('authForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const isPhone = loginMethod === 'phone';
   const email = $('authEmail').value.trim().toLowerCase();
+  const phone = normalizePhone($('authPhone').value.trim());
+  const username = normalizeUsername($('authUsername').value.trim());
   const password = $('authPassword').value;
   const name = $('authName').value.trim();
   const btn = $('authSubmitBtn');
   $('authError').classList.add('hidden');
 
+  if (isPhone && (!phone || phone.replace(/\D/g, '').length < 7)) {
+    $('authError').textContent = 'اكتب رقم هاتف صحيح (مثال: 01012345678 أو +201012345678).';
+    $('authError').classList.remove('hidden');
+    return;
+  }
+  if (!isPhone && !email) {
+    $('authError').textContent = 'اكتب بريدك الإلكتروني.';
+    $('authError').classList.remove('hidden');
+    return;
+  }
+  if (authMode === 'register' && !name) {
+    $('authError').textContent = 'اكتب اسمك الكامل.';
+    $('authError').classList.remove('hidden');
+    return;
+  }
+
   if (!configured) {
-    if (authMode === 'register' && !name) {
-      $('authError').textContent = 'اكتب اسمك الكامل.';
-      $('authError').classList.remove('hidden');
-      return;
-    }
-    const profile = localLoginOrRegister({ mode: authMode, email, name });
+    const profile = localLoginOrRegister({
+      mode: authMode,
+      email: isPhone ? '' : email,
+      phone: isPhone ? phone : '',
+      username,
+      name
+    });
     enterLocalUser(profile);
-    showToast('تم الدخول في وضع التجربة الفورية ⚡');
+    showToast(isPhone ? `تم الدخول بالرقم \u2066${profile.phone || phone}\u2069 ⚡` : 'تم الدخول في وضع التجربة الفورية ⚡');
+    return;
+  }
+
+  if (isPhone) {
+    $('authError').textContent = 'للدخول الحقيقي برقم الهاتف عبر SMS على Firebase يلزم تفعيل Phone Auth. يمكنك حالياً الدخول بالبريد الإلكتروني أو Google ثم إضافة رقمك من الإعدادات.';
+    $('authError').classList.remove('hidden');
     return;
   }
 
   btn.disabled = true;
   try {
     if (authMode === 'register') {
-      if (!name) throw new Error('اكتب اسمك الكامل.');
       const cred = await fb.createUserWithEmailAndPassword(auth, email, password);
       await fb.updateProfile(cred.user, { displayName: name });
-      await ensureUserDoc(cred.user, name);
+      await ensureUserDoc(cred.user, name, { username });
     } else {
       await fb.signInWithEmailAndPassword(auth, email, password);
     }
@@ -413,37 +500,49 @@ $('quickDemoBtn').addEventListener('click', () => {
   const profile = localLoginOrRegister({
     mode: 'login',
     email: 'demo@chat.local',
+    phone: '+201000000001',
+    username: 'mahmoud_demo',
     name: 'مستخدم شات'
   });
   enterLocalUser(profile);
-  showToast('أهلاً بيك في شات — كل المميزات شغالة للتجربة! ✨');
+  showToast('أهلاً بيك في شات — كل المميزات وإعدادات الخصوصية جاهزة! ✨');
 });
 
-async function ensureUserDoc(user, fallbackName) {
+async function ensureUserDoc(user, fallbackName, extra = {}) {
   const ref = fb.doc(db, 'users', user.uid);
   const snap = await fb.getDoc(ref);
   const name = fallbackName || user.displayName || (user.email || '').split('@')[0] || 'مستخدم';
   if (!snap.exists()) {
+    const baseUser = normalizeUsername(extra.username || (user.email || '').split('@')[0] || user.uid.slice(0, 8));
     const profile = {
       uid: user.uid,
       name,
+      username: baseUser,
+      phone: normalizePhone(extra.phone || user.phoneNumber || ''),
       email: (user.email || '').toLowerCase(),
+      photoUrl: user.photoURL || '',
       bio: 'مرحباً! أنا أستخدم تطبيق شات.',
       color: pickColor(user.uid),
       online: true,
-      lastSeen: fb.serverTimestamp()
+      lastSeen: fb.serverTimestamp(),
+      privacy: { ...DEFAULT_PRIVACY }
     };
     await fb.setDoc(ref, profile);
     return profile;
   }
-  await fb.updateDoc(ref, { online: true, lastSeen: fb.serverTimestamp() });
-  return { ...snap.data(), uid: user.uid };
+  const data = snap.data();
+  const mergedPrivacy = { ...DEFAULT_PRIVACY, ...(data.privacy || {}) };
+  const allowOnline = mergedPrivacy.activityStatus !== false && mergedPrivacy.lastSeen !== 'nobody';
+  await fb.updateDoc(ref, { online: allowOnline, lastSeen: fb.serverTimestamp() }).catch(() => {});
+  return { ...data, uid: user.uid, privacy: mergedPrivacy };
 }
 
 function setPresence(online) {
   if (!configured || !db || !currentUser || !fb) return;
+  const priv = getPrivacy(currentProfile);
+  const effectiveOnline = Boolean(online) && priv.activityStatus !== false && priv.lastSeen !== 'nobody';
   fb.updateDoc(fb.doc(db, 'users', currentUser.uid), {
-    online,
+    online: effectiveOnline,
     lastSeen: fb.serverTimestamp()
   }).catch(() => {});
 }
@@ -455,18 +554,39 @@ document.addEventListener('visibilitychange', () => {
 
 function renderProfileUI() {
   if (!currentProfile) return;
-  const ini = initials(currentProfile.name);
+  const priv = getPrivacy(currentProfile);
   ['railProfileAvatar', 'myStatusAvatar', 'settingsAvatar'].forEach((id) => {
-    const el = $(id);
-    if (el) {
-      el.textContent = ini;
-      el.style.background = currentProfile.color || '#00a884';
-    }
+    renderAvatarEl($(id), currentProfile.name, currentProfile.photoUrl, currentProfile.color, true);
   });
-  $('sidebarUserEmail').textContent = currentProfile.name;
-  $('settingsEmail').textContent = currentProfile.email;
+  $('removePhotoBtn').classList.toggle('hidden', !currentProfile.photoUrl);
+  $('sidebarUserEmail').textContent = currentProfile.username ? `\u2066@${currentProfile.username}\u2069` : currentProfile.name;
+
+  const badgeParts = [];
+  if (currentProfile.username) badgeParts.push(`@${currentProfile.username}`);
+  if (currentProfile.phone) badgeParts.push(currentProfile.phone);
+  else if (currentProfile.email) badgeParts.push(currentProfile.email);
+  $('settingsEmail').textContent = badgeParts.join(' • ') || currentProfile.name;
+
+  const prevNotes = [
+    priv.activityStatus === false || priv.lastSeen === 'nobody' ? 'الاتصال مخفي' : `الظهور: ${privacyLabelAr(priv.lastSeen)}`,
+    priv.phone === 'nobody' ? 'الرقم مخفي' : `الرقم: ${privacyLabelAr(priv.phone)}`,
+    priv.photo === 'nobody' ? 'الصورة مخفية' : `الصورة: ${privacyLabelAr(priv.photo)}`
+  ];
+  $('settingsPrivacyPreview').textContent = `يشوفك الآخرون: ${prevNotes.join(' • ')}`;
+
   $('profileNameInput').value = currentProfile.name || '';
+  $('profileUsernameInput').value = currentProfile.username || '';
+  $('profilePhoneInput').value = currentProfile.phone || '';
   $('profileBioInput').value = currentProfile.bio || '';
+
+  $('toggleActivityStatus').checked = priv.activityStatus !== false;
+  $('privacyLastSeen').value = priv.lastSeen || 'everyone';
+  $('privacyPhoto').value = priv.photo || 'everyone';
+  $('privacyPhone').value = priv.phone || 'contacts';
+  $('privacyBio').value = priv.bio || 'everyone';
+  $('toggleReadReceipts').checked = priv.readReceipts !== false;
+  $('toggleShowTyping').checked = priv.showTyping !== false;
+  $('toggleFindByPhone').checked = priv.findByPhone !== false;
   $('toggleSound').checked = soundEnabled;
 }
 
@@ -508,16 +628,24 @@ function chatDisplay(chat) {
     return {
       name: chat.name || 'مجموعة',
       color: chat.color || '#1d4ed8',
+      photoUrl: '',
       subtitle: `${(chat.members || []).length} أعضاء`,
       peerId: null
     };
   }
   const peerId = (chat.members || []).find((m) => m !== currentUser.uid) || currentUser.uid;
   const info = chat.memberProfiles?.[peerId] || {};
+  const livePeer = !configured ? localGetPeer(peerId) : (peerProfile && peerProfile.uid === peerId ? peerProfile : null);
+  const effective = livePeer || info;
+  const canPhoto = livePeer ? canSeeField(livePeer, 'photo', true) : true;
+  const subtitle = effective.username
+    ? `\u2066@${effective.username}\u2069`
+    : (canSeeField(livePeer, 'phone', true) && effective.phone ? `\u2066${effective.phone}\u2069` : (effective.email || ''));
   return {
-    name: info.name || info.email || 'مستخدم',
-    color: info.color || pickColor(peerId),
-    subtitle: info.email || '',
+    name: effective.name || info.name || effective.email || 'مستخدم',
+    color: effective.color || info.color || pickColor(peerId),
+    photoUrl: canPhoto ? (effective.photoUrl || info.photoUrl || '') : '',
+    subtitle,
     peerId
   };
 }
@@ -559,7 +687,9 @@ function renderChatList() {
   if (q) {
     items = items.filter((c) => {
       const disp = chatDisplay(c);
-      return disp.name.toLowerCase().includes(q) || (!c.lastMessageViewOnce && (c.lastMessage || '').toLowerCase().includes(q));
+      return disp.name.toLowerCase().includes(q)
+        || disp.subtitle.toLowerCase().includes(q)
+        || (!c.lastMessageViewOnce && (c.lastMessage || '').toLowerCase().includes(q));
     });
   }
 
@@ -577,7 +707,7 @@ function renderChatList() {
     const preview = isTyping ? 'يكتب الآن...' : (c.lastMessage || 'ابدأ المحادثة الآن');
     return `
       <button class="chat-item ${c.id === activeChatId ? 'active' : ''}" data-chat-id="${escapeHtml(c.id)}">
-        <div class="avatar avatar-md" style="background:${disp.color}">${escapeHtml(initials(disp.name))}</div>
+        <div class="avatar avatar-md" style="background:${disp.color}">${avatarInnerHtml(disp.name, disp.photoUrl, true)}</div>
         <div class="chat-meta">
           <div class="chat-top">
             <span class="chat-name">${escapeHtml(disp.name)}</span>
@@ -639,7 +769,7 @@ function openChat(chatId) {
   const disp = chatDisplay(chat);
   if (disp.peerId) {
     unsubPeer = fb.onSnapshot(fb.doc(db, 'users', disp.peerId), (snap) => {
-      peerProfile = snap.exists() ? snap.data() : null;
+      peerProfile = snap.exists() ? { ...snap.data(), uid: snap.id } : null;
       const latestChat = chats.find((c) => c.id === activeChatId) || chat;
       updateActiveHeader(latestChat);
     });
@@ -657,16 +787,21 @@ function openChat(chatId) {
     }
     lastKnownMsgCount = activeMessages.length;
 
-    snap.docs.forEach((d) => {
-      const m = d.data();
-      if (m.senderId !== currentUser.uid && !(m.seenBy || []).includes(currentUser.uid)) {
-        fb.updateDoc(d.ref, { seenBy: fb.arrayUnion(currentUser.uid) }).catch(() => {});
-      }
-    });
+    const sendReceipts = getPrivacy(currentProfile).readReceipts !== false;
+    if (sendReceipts) {
+      snap.docs.forEach((d) => {
+        const m = d.data();
+        if (m.senderId !== currentUser.uid && !(m.seenBy || []).includes(currentUser.uid)) {
+          fb.updateDoc(d.ref, { seenBy: fb.arrayUnion(currentUser.uid) }).catch(() => {});
+        }
+      });
+    }
     if (activeMessages.length) {
       const last = activeMessages[activeMessages.length - 1];
       if (last.senderId !== currentUser.uid) {
-        fb.updateDoc(fb.doc(db, 'chats', chatId), { lastMessageRead: true, [`unread.${currentUser.uid}`]: 0 }).catch(() => {});
+        const upd = { [`unread.${currentUser.uid}`]: 0 };
+        if (sendReceipts) upd.lastMessageRead = true;
+        fb.updateDoc(fb.doc(db, 'chats', chatId), upd).catch(() => {});
       }
     }
 
@@ -678,9 +813,9 @@ function openChat(chatId) {
 
 function updateActiveHeader(chat) {
   const disp = chatDisplay(chat);
-  const av = $('activeAvatar');
-  av.style.background = disp.color;
-  av.innerHTML = `${escapeHtml(initials(disp.name))}${peerProfile?.online ? '<span class="online-dot"></span>' : ''}`;
+  const canPresence = !chat.isGroup && canSeeField(peerProfile, 'lastSeen', true);
+  const onlineDot = canPresence && peerProfile?.online ? '<span class="online-dot"></span>' : '';
+  renderAvatarEl($('activeAvatar'), disp.name, disp.photoUrl, disp.color, true, onlineDot);
   $('activeName').textContent = disp.name;
 
   const typingUsers = Object.entries(chat.typing || {}).filter(([uid, val]) => uid !== currentUser.uid && val);
@@ -691,10 +826,9 @@ function updateActiveHeader(chat) {
     $('activeStatus').textContent = 'يكتب الآن...';
   } else if (chat.isGroup) {
     $('activeStatus').textContent = disp.subtitle;
-  } else if (peerProfile?.online) {
-    $('activeStatus').textContent = 'متصل الآن';
-  } else if (peerProfile?.lastSeen) {
-    $('activeStatus').textContent = `آخر ظهور ${fmtDateLabel(peerProfile.lastSeen)} ${fmtTime(peerProfile.lastSeen)}`;
+  } else if (peerProfile) {
+    const pres = presenceSummaryText(peerProfile, true);
+    $('activeStatus').textContent = pres || disp.subtitle || 'اضغط لعرض التفاصيل';
   } else {
     $('activeStatus').textContent = disp.subtitle;
   }
@@ -1042,6 +1176,8 @@ async function sendChatMessage(payload) {
 // Typing indicator
 function emitTyping() {
   if (!activeChatId || !currentUser) return;
+  const priv = getPrivacy(currentProfile);
+  if (priv.activityStatus === false || priv.showTyping === false) return;
   if (!configured) {
     localSetTyping(activeChatId, currentUser.uid, true);
     clearTimeout(typingTimeout);
@@ -1190,30 +1326,65 @@ function triggerSendOrMic() {
   }
 }
 
-// Create 1-to-1 Chat by Email
+// Smart peer lookup helper for Firebase mode
+async function findFirebasePeer(rawInput) {
+  const raw = String(rawInput || '').trim();
+  const lower = raw.toLowerCase();
+  const looksLikePhone = !lower.includes('@') && /^\+?[\d\s\-()]{7,}$/.test(raw);
+  let snap;
+  if (raw.startsWith('@') || (!lower.includes('@') && !looksLikePhone)) {
+    const u = normalizeUsername(raw);
+    snap = await fb.getDocs(fb.query(fb.collection(db, 'users'), fb.where('username', '==', u)));
+  } else if (looksLikePhone) {
+    const ph = normalizePhone(raw);
+    snap = await fb.getDocs(fb.query(fb.collection(db, 'users'), fb.where('phone', '==', ph)));
+  } else {
+    snap = await fb.getDocs(fb.query(fb.collection(db, 'users'), fb.where('email', '==', lower)));
+  }
+  if (!snap || snap.empty) return null;
+  const docSnap = snap.docs[0];
+  const peer = { uid: docSnap.id, ...docSnap.data() };
+  if (looksLikePhone && peer.privacy?.findByPhone === false) {
+    throw new Error('المستخدم ده مانع البحث عن حسابه برقم الهاتف — جرّب اسم المستخدم (@username)');
+  }
+  return peer;
+}
+
+// Create 1-to-1 Chat by Phone, @username, or Email
 async function handleCreateChat() {
-  const email = $('newChatEmail').value.trim().toLowerCase();
-  if (!email) return;
-  if (email === currentProfile.email) { showToast('ده بريدك الإلكتروني الشخصي'); return; }
+  const raw = $('newChatEmail').value.trim();
+  if (!raw) return;
+  const lower = raw.toLowerCase();
+  const normU = normalizeUsername(raw);
+  const normP = normalizePhone(raw);
+  if (
+    lower === (currentProfile.email || '').toLowerCase()
+    || (currentProfile.username && normU === normalizeUsername(currentProfile.username))
+    || (currentProfile.phone && normP && normP === normalizePhone(currentProfile.phone))
+  ) {
+    showToast('ده حسابك الشخصي 😄');
+    return;
+  }
 
   if (!configured) {
-    const chatId = localCreateChat(currentProfile, email);
-    $('newChatModal').classList.add('hidden');
-    $('newChatEmail').value = '';
-    switchTab('chats');
-    setTimeout(() => openChat(chatId), 50);
+    try {
+      const chatId = localCreateChat(currentProfile, raw);
+      $('newChatModal').classList.add('hidden');
+      $('newChatEmail').value = '';
+      switchTab('chats');
+      setTimeout(() => openChat(chatId), 50);
+    } catch (err) {
+      showToast(err.message || 'تعذر بدء المحادثة');
+    }
     return;
   }
 
   try {
-    const q = fb.query(fb.collection(db, 'users'), fb.where('email', '==', email));
-    const snap = await fb.getDocs(q);
-    if (snap.empty) {
+    const peer = await findFirebasePeer(raw);
+    if (!peer) {
       showToast('المستخدم ده لسه مسجّلش في التطبيق');
       return;
     }
-    const peerDoc = snap.docs[0];
-    const peer = { uid: peerDoc.id, ...peerDoc.data() };
     const chatId = [currentUser.uid, peer.uid].sort().join('_');
     const cRef = fb.doc(db, 'chats', chatId);
     const exists = await fb.getDoc(cRef);
@@ -1222,8 +1393,22 @@ async function handleCreateChat() {
         isGroup: false,
         members: [currentUser.uid, peer.uid],
         memberProfiles: {
-          [currentUser.uid]: { name: currentProfile.name, email: currentProfile.email, color: currentProfile.color },
-          [peer.uid]: { name: peer.name, email: peer.email, color: peer.color || pickColor(peer.uid) }
+          [currentUser.uid]: {
+            name: currentProfile.name,
+            username: currentProfile.username || '',
+            phone: currentProfile.phone || '',
+            email: currentProfile.email || '',
+            photoUrl: currentProfile.photoUrl || '',
+            color: currentProfile.color
+          },
+          [peer.uid]: {
+            name: peer.name,
+            username: peer.username || '',
+            phone: peer.phone || '',
+            email: peer.email || '',
+            photoUrl: peer.photoUrl || '',
+            color: peer.color || pickColor(peer.uid)
+          }
         },
         unread: { [currentUser.uid]: 0, [peer.uid]: 0 },
         typing: {},
@@ -1236,8 +1421,8 @@ async function handleCreateChat() {
     $('newChatEmail').value = '';
     switchTab('chats');
     setTimeout(() => openChat(chatId), 200);
-  } catch {
-    showToast('تعذر إنشاء المحادثة');
+  } catch (err) {
+    showToast(err?.message || 'تعذر إنشاء المحادثة');
   }
 }
 $('createChatBtn').addEventListener('click', handleCreateChat);
@@ -1252,7 +1437,7 @@ function renderColorSwatches(containerId, list, selected, onPick) {
 
 $('createGroupBtn').addEventListener('click', async () => {
   const name = $('groupNameInput').value.trim();
-  const emails = $('groupEmailsInput').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const emails = $('groupEmailsInput').value.split(',').map((s) => s.trim()).filter(Boolean);
   if (!name) { showToast('اكتب اسم المجموعة'); return; }
 
   if (!configured) {
@@ -1267,22 +1452,33 @@ $('createGroupBtn').addEventListener('click', async () => {
 
   const members = [currentUser.uid];
   const memberProfiles = {
-    [currentUser.uid]: { name: currentProfile.name, email: currentProfile.email, color: currentProfile.color }
+    [currentUser.uid]: {
+      name: currentProfile.name,
+      username: currentProfile.username || '',
+      phone: currentProfile.phone || '',
+      email: currentProfile.email || '',
+      photoUrl: currentProfile.photoUrl || '',
+      color: currentProfile.color
+    }
   };
   const unread = { [currentUser.uid]: 0 };
 
-  for (const em of emails) {
-    if (em === currentProfile.email) continue;
-    const snap = await fb.getDocs(fb.query(fb.collection(db, 'users'), fb.where('email', '==', em)));
-    if (!snap.empty) {
-      const p = snap.docs[0];
-      if (!members.includes(p.id)) {
-        const d = p.data();
-        members.push(p.id);
-        memberProfiles[p.id] = { name: d.name, email: d.email, color: d.color || pickColor(p.id) };
-        unread[p.id] = 0;
+  for (const item of emails) {
+    try {
+      const p = await findFirebasePeer(item);
+      if (p && p.uid !== currentUser.uid && !members.includes(p.uid)) {
+        members.push(p.uid);
+        memberProfiles[p.uid] = {
+          name: p.name,
+          username: p.username || '',
+          phone: p.phone || '',
+          email: p.email || '',
+          photoUrl: p.photoUrl || '',
+          color: p.color || pickColor(p.uid)
+        };
+        unread[p.uid] = 0;
       }
-    }
+    } catch {}
   }
   const ref = await fb.addDoc(fb.collection(db, 'chats'), {
     isGroup: true,
@@ -1637,20 +1833,207 @@ document.addEventListener('keydown', (e) => {
   document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
 });
 
-// Settings
+// Contact / Peer Info Modal (respects Privacy Settings)
+async function openPeerInfoModal() {
+  const chat = chats.find((c) => c.id === activeChatId);
+  if (!chat) return;
+  const detailsEl = $('piDetails');
+
+  if (chat.isGroup) {
+    $('piTitle').textContent = 'بيانات المجموعة';
+    renderAvatarEl($('piAvatar'), chat.name, '', chat.color, false);
+    $('piName').textContent = chat.name || 'مجموعة';
+    $('piStatus').textContent = `${(chat.members || []).length} أعضاء`;
+    const memberRows = (chat.members || []).map((uid) => {
+      const m = (!configured ? localGetPeer(uid) : null) || chat.memberProfiles?.[uid] || {};
+      const handle = m.username ? `@${escapeHtml(m.username)}` : (uid === currentUser.uid ? 'أنت' : 'عضو');
+      return `<div class="pi-row"><span class="pi-label">${handle}</span><span class="pi-value">${escapeHtml(m.name || m.email || 'مستخدم')}</span></div>`;
+    }).join('');
+    detailsEl.innerHTML = memberRows;
+    $('profileInfoModal').classList.remove('hidden');
+    return;
+  }
+
+  const disp = chatDisplay(chat);
+  let target = peerProfile || (!configured && disp.peerId ? localGetPeer(disp.peerId) : null) || chat.memberProfiles?.[disp.peerId] || {};
+  if (configured && disp.peerId && !peerProfile) {
+    try {
+      const snap = await fb.getDoc(fb.doc(db, 'users', disp.peerId));
+      if (snap.exists()) target = { ...snap.data(), uid: snap.id };
+    } catch {}
+  }
+
+  const canPhoto = canSeeField(target, 'photo', true);
+  const canPhone = canSeeField(target, 'phone', true);
+  const canBio = canSeeField(target, 'bio', true);
+  const presText = presenceSummaryText(target, true);
+
+  $('piTitle').textContent = 'بيانات جهة الاتصال';
+  renderAvatarEl($('piAvatar'), target.name || disp.name, target.photoUrl || '', target.color || disp.color, canPhoto);
+  $('piName').textContent = target.name || disp.name;
+  $('piStatus').textContent = presText || 'الظهور مخفي حسب إعدادات الخصوصية';
+
+  const rows = [];
+  rows.push({
+    label: 'اسم المستخدم (@username)',
+    value: target.username ? `@${target.username}` : 'غير محدد',
+    cls: target.username ? 'ltr' : 'muted'
+  });
+  rows.push({
+    label: 'رقم الهاتف',
+    value: !target.phone ? 'غير مسجّل' : (canPhone ? target.phone : '🔒 مخفي حسب إعدادات الخصوصية'),
+    cls: !target.phone ? 'muted' : (canPhone ? 'ltr' : 'muted')
+  });
+  rows.push({
+    label: 'الحالة / النبذة',
+    value: !canBio ? '🔒 مخفية حسب إعدادات الخصوصية' : (target.bio || 'لا توجد نبذة'),
+    cls: !canBio || !target.bio ? 'muted' : ''
+  });
+  rows.push({
+    label: 'صورة البروفايل',
+    value: canPhoto ? (target.photoUrl ? 'ظاهرة لك' : 'لم يضف صورة بعد') : '🔒 مخفية حسب إعدادات الخصوصية',
+    cls: canPhoto && target.photoUrl ? '' : 'muted'
+  });
+
+  detailsEl.innerHTML = rows.map((r) => `
+    <div class="pi-row">
+      <span class="pi-label">${escapeHtml(r.label)}</span>
+      <span class="pi-value ${r.cls}">${escapeHtml(r.value)}</span>
+    </div>
+  `).join('');
+  $('profileInfoModal').classList.remove('hidden');
+}
+$('openPeerInfoBtn').addEventListener('click', openPeerInfoModal);
+
+// Profile Photo Upload & Remove
+$('profilePhotoInput').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file || !currentUser) return;
+  if (!file.type.startsWith('image/')) {
+    showToast('اختار ملف صورة صحيح');
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    showToast('حجم الصورة كبير جداً (الحد الأقصى 10 ميجا)');
+    return;
+  }
+
+  showToast('جاري تحديث صورة البروفايل...');
+  try {
+    if (!configured) {
+      const dataUrl = await fileToCompressedDataUrl(file, 320, 0.8);
+      currentProfile = localUpdateProfile(currentUser.uid, { photoUrl: dataUrl }) || currentProfile;
+    } else {
+      const compressed = await fileToCompressedDataUrl(file, 512, 0.82);
+      const res = await fetch(compressed);
+      const blob = await res.blob();
+      const path = `profile_photos/${currentUser.uid}/avatar.jpg`;
+      const ref = fb.ref(storage, path);
+      await fb.uploadBytes(ref, blob, { contentType: 'image/jpeg' });
+      const url = await fb.getDownloadURL(ref);
+      await fb.updateDoc(fb.doc(db, 'users', currentUser.uid), { photoUrl: url });
+      currentProfile.photoUrl = url;
+    }
+    renderProfileUI();
+    renderChatList();
+    showToast('تم تحديث صورة البروفايل ✓');
+  } catch (err) {
+    showToast(err?.message || 'تعذر حفظ صورة البروفايل');
+  }
+});
+
+$('removePhotoBtn').addEventListener('click', async () => {
+  if (!currentUser) return;
+  try {
+    if (!configured) {
+      currentProfile = localUpdateProfile(currentUser.uid, { photoUrl: '' }) || currentProfile;
+    } else {
+      await fb.deleteObject(fb.ref(storage, `profile_photos/${currentUser.uid}/avatar.jpg`)).catch(() => {});
+      await fb.updateDoc(fb.doc(db, 'users', currentUser.uid), { photoUrl: '' });
+      currentProfile.photoUrl = '';
+    }
+    renderProfileUI();
+    renderChatList();
+    showToast('تم حذف صورة البروفايل');
+  } catch {
+    showToast('تعذر حذف الصورة');
+  }
+});
+
+// Privacy Settings Auto-Save
+async function savePrivacyPatch(patch, toastMsg = 'تم تحديث إعداد الخصوصية ✓') {
+  if (!currentUser || !currentProfile) return;
+  const nextPrivacy = { ...getPrivacy(currentProfile), ...patch };
+  try {
+    if (!configured) {
+      currentProfile = localUpdateProfile(currentUser.uid, { privacy: nextPrivacy }) || currentProfile;
+    } else {
+      const allowOnline = nextPrivacy.activityStatus !== false && nextPrivacy.lastSeen !== 'nobody';
+      await fb.updateDoc(fb.doc(db, 'users', currentUser.uid), {
+        privacy: nextPrivacy,
+        online: allowOnline && !document.hidden
+      });
+      currentProfile.privacy = nextPrivacy;
+    }
+    renderProfileUI();
+    renderChatList();
+    if (activeChatId) {
+      const cur = chats.find((c) => c.id === activeChatId);
+      if (cur) updateActiveHeader(cur);
+    }
+    showToast(toastMsg);
+  } catch (err) {
+    showToast(err?.message || 'تعذر حفظ إعداد الخصوصية');
+  }
+}
+
+$('toggleActivityStatus').addEventListener('change', (e) => {
+  savePrivacyPatch(
+    { activityStatus: e.target.checked },
+    e.target.checked ? 'تم تفعيل حالة النشاط' : 'تم إخفاء حالة النشاط والاتصال 🔒'
+  );
+});
+$('privacyLastSeen').addEventListener('change', (e) => savePrivacyPatch({ lastSeen: e.target.value }));
+$('privacyPhoto').addEventListener('change', (e) => savePrivacyPatch({ photo: e.target.value }));
+$('privacyPhone').addEventListener('change', (e) => savePrivacyPatch({ phone: e.target.value }));
+$('privacyBio').addEventListener('change', (e) => savePrivacyPatch({ bio: e.target.value }));
+$('toggleReadReceipts').addEventListener('change', (e) => savePrivacyPatch({ readReceipts: e.target.checked }));
+$('toggleShowTyping').addEventListener('change', (e) => savePrivacyPatch({ showTyping: e.target.checked }));
+$('toggleFindByPhone').addEventListener('change', (e) => savePrivacyPatch({ findByPhone: e.target.checked }));
+
+// Settings Profile Save
 $('saveProfileBtn').addEventListener('click', async () => {
   const name = $('profileNameInput').value.trim();
+  const username = normalizeUsername($('profileUsernameInput').value.trim());
+  const phone = normalizePhone($('profilePhoneInput').value.trim());
   const bio = $('profileBioInput').value.trim();
-  if (!name) return;
-  if (!configured) {
-    currentProfile = localUpdateProfile(currentUser.uid, { name, bio }) || currentProfile;
-  } else {
-    await fb.updateDoc(fb.doc(db, 'users', currentUser.uid), { name, bio });
-    currentProfile.name = name;
-    currentProfile.bio = bio;
+  if (!name) { showToast('اكتب اسمك الظاهر أولاً'); return; }
+  if (username && username.length < 3) {
+    showToast('اسم المستخدم يجب أن يكون 3 أحرف إنجليزية/أرقام على الأقل');
+    return;
   }
-  renderProfileUI();
-  showToast('تم حفظ بياناتك ✓');
+
+  try {
+    if (!configured) {
+      currentProfile = localUpdateProfile(currentUser.uid, { name, username, phone, bio }) || currentProfile;
+    } else {
+      if (username && username !== currentProfile.username) {
+        const dup = await fb.getDocs(fb.query(fb.collection(db, 'users'), fb.where('username', '==', username)));
+        if (!dup.empty && dup.docs[0].id !== currentUser.uid) {
+          showToast(`اسم المستخدم @${username} مستخدم بالفعل`);
+          return;
+        }
+      }
+      await fb.updateDoc(fb.doc(db, 'users', currentUser.uid), { name, username, phone, bio });
+      currentProfile = { ...currentProfile, name, username, phone, bio };
+    }
+    renderProfileUI();
+    renderChatList();
+    showToast('تم حفظ بياناتك ✓');
+  } catch (err) {
+    showToast(err?.message || 'تعذر حفظ البيانات');
+  }
 });
 $('toggleSound').addEventListener('change', (e) => {
   soundEnabled = e.target.checked;
